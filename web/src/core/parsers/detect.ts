@@ -17,6 +17,17 @@ export interface ParseResult {
 // 重新 export ParsedRow，让外部通过这个文件引用
 export type { ParsedRow } from './spec'
 
+/**
+ * 文件夹导入时筛出「可能是账单」的文件。
+ * - 排除 Excel 打开时生成的临时锁文件 ~$xxx.xlsx、隐藏文件
+ * - 只保留主流表格格式；平台不靠文件名判断，交给 detectAndParse 按表头自动识别
+ */
+export function isBillFile(name: string): boolean {
+  if (!name) return false
+  if (name.startsWith('~$') || name.startsWith('.')) return false
+  return /\.(xlsx|xlsm|csv)$/i.test(name)
+}
+
 // ===== normalize —— 和 spec.ts 对齐（全角转半角 + 去不可见字符）=====
 export function normalize(v: any): string {
   if (v === null || v === undefined) return ''

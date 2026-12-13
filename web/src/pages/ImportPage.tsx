@@ -1,8 +1,8 @@
 import { useRef, useState, useCallback } from 'react'
-import { Upload, User, Search, Check, AlertCircle, FileText, X } from 'lucide-react'
+import { Upload, FolderOpen, User, Search, Check, AlertCircle, FileText, X } from 'lucide-react'
 import { useApp } from '@/store/app'
 import { getDB } from '@/core/storage'
-import { detectAndParse } from '@/core/parsers/detect'
+import { detectAndParse, isBillFile } from '@/core/parsers/detect'
 import { classifyRows } from '@/core/classify'
 import { reconcileRefunds } from '@/core/refunds'
 import type { ParsedRow } from '@/core/parsers/detect'
@@ -17,15 +17,18 @@ interface PreviewRow {
 interface FileState {
   file: File
   label: string
+  path: string          // 文件夹导入时的相对路径（含子目录）
   status: 'pending' | 'parsing' | 'ready' | 'error'
   source: string
   sourceLabel: string
   message?: string
   rows: ParsedRow[]
+  skippedByFilter?: boolean  // 文件夹里被过滤掉的非账单文件，仅提示不解析
 }
 
 export default function ImportPage() {
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const dirInputRef = useRef<HTMLInputElement>(null)
   const [files, setFiles] = useState<FileState[]>([])
   const [owner, setOwner] = useState('')
   const [activeFileIdx, setActiveFileIdx] = useState(0)
@@ -34,38 +37,59 @@ export default function ImportPage() {
   const [lastResult, setLastResult] = useState<string | null>(null)
   const { owners, setOwners, setOwnerFilter } = useApp()
 
-  const handleFiles = async (fileList: FileList | null) => {
+  const handleFiles = async (fileList: FileList | null, fromFolder = false) => {
     if (!fileList) return
-    const arr = Array.from(fileList)
-    const initial: FileState[] = arr.map(f => ({
-      file: f, label: f.name, status: 'pending',
+    const all = Array.from(fileList)
+    if (!all.length) return
+
+    // 文件夹导入：过滤掉非账单文件（~$ 临时锁文件、加密说明 txt、图片等）
+    const billFiles = fromFolder ? all.filter(f => isBillFile(f.name)) : all
+    const skippedCount = all.length - billFiles.length
+    let filtered: FileState[] = billFiles.map(f => ({
+      file: f,
+      label: f.name,
+      path: fromFolder ? ((f as any).webkitRelativePath || '') : '',
+      status: 'pending',
       source: '', sourceLabel: '', rows: [],
     }))
-    setFiles(prev => [...prev, ...initial])
+    if (!filtered.length) {
+      setLastResult(`⚠️ 文件夹里没找到账单文件（.xlsx / .xlsm / .csv），共忽略 ${skippedCount} 个其他文件`)
+      return
+    }
 
-    // 解析每个
-    for (let i = 0; i < initial.length; i++) {
-      const realIdx = (files.length + i)
-      const fs = initial[i]
-      setFiles(curr => curr.map((f, idx) => idx === realIdx ? { ...f, status: 'parsing' } : f))
+    // 过滤提示：作为一条不可解析的占位，仅展示，不参与导入
+    const skippedPlaceholder: FileState[] = skippedCount > 0 ? [{
+      file: new File([], ''), label: `（已忽略 ${skippedCount} 个非账单文件）`, path: '',
+      status: 'error', source: '', sourceLabel: '', rows: [], skippedByFilter: true,
+      message: '临时文件 / 说明文档等，未参与导入',
+    }] : []
+
+    const baseIdx = files.length
+    setFiles(prev => [...prev, ...filtered, ...skippedPlaceholder])
+
+    // 解析每个：filtered 从 baseIdx 开始追加，用索引更新状态最可靠
+    for (let i = 0; i < filtered.length; i++) {
+      const idx = baseIdx + i
+      const fs = filtered[i]
+      setFiles(curr => curr.map((f, k) => k === idx ? { ...f, status: 'parsing' } : f))
       try {
         const buf = await fs.file.arrayBuffer()
         const result = await detectAndParse(fs.file.name, buf)
         if (!result.source) {
-          setFiles(curr => curr.map((f, idx) => idx === realIdx
+          setFiles(curr => curr.map((f, k) => k === idx
             ? { ...f, status: 'error', message: result.message || '未识别的平台格式' } : f))
           continue
         }
         // 预分类
         await classifyRows({ rows: result.rows, owner: '' })
-        setFiles(curr => curr.map((f, idx) => idx === realIdx
+        setFiles(curr => curr.map((f, k) => k === idx
           ? { ...f, status: 'ready', source: result.source, sourceLabel: result.label, rows: result.rows } : f))
       } catch (e: any) {
-        setFiles(curr => curr.map((f, idx) => idx === realIdx
+        setFiles(curr => curr.map((f, k) => k === idx
           ? { ...f, status: 'error', message: String(e?.message ?? e) } : f))
       }
     }
-    setActiveFileIdx(0)
+    setActiveFileIdx(baseIdx)
   }
 
   // 切换文件 → 更新预览
@@ -159,12 +183,15 @@ export default function ImportPage() {
   }
 
   const activeFile = files[activeFileIdx]
-  const allReady = files.length > 0 && files.every(f => f.status === 'ready')
+  // 只要有可导入文件、且没有还在解析/等待的即可；个别识别失败或过滤占位不阻塞其余导入
+  const readyCount = files.filter(f => f.status === 'ready' && !f.skippedByFilter).length
+  const stillWorking = files.some(f => f.status === 'parsing' || f.status === 'pending')
+  const allReady = readyCount > 0 && !stillWorking
 
   return (
     <div className="p-6 max-w-6xl">
       <h1 className="text-2xl font-bold mb-1">📥 导入账单</h1>
-      <p className="text-muted mb-6">支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv）</p>
+      <p className="text-muted mb-6">支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv），可自动识别平台。可单文件多选，也可直接选文件夹批量导入。</p>
 
       {/* 归属人 */}
       <div className="card mb-6">
@@ -202,19 +229,29 @@ export default function ImportPage() {
 
       {/* 文件选择 */}
       <div className="card mb-6">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
           <div className="text-sm font-semibold">选择账单文件</div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept=".xlsx,.xlsm,.csv,.XLSX,.CSV"
-            onChange={e => handleFiles(e.target.files)}
-            className="hidden"
-          />
-          <button className="btn-primary btn" onClick={() => fileInputRef.current?.click()}>
-            <Upload size={14} /> 选择文件
-          </button>
+          <div className="flex gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept=".xlsx,.xlsm,.csv,.XLSX,.CSV"
+              onChange={e => { handleFiles(e.target.files, false); e.target.value = '' }}
+              className="hidden"
+            />
+            <input
+              {...({ ref: dirInputRef, type: 'file', multiple: true, webkitdirectory: '', directory: '' } as any)}
+              onChange={e => { handleFiles(e.target.files, true); e.target.value = '' }}
+              className="hidden"
+            />
+            <button className="btn" onClick={() => dirInputRef.current?.click()}>
+              <FolderOpen size={14} /> 选择文件夹
+            </button>
+            <button className="btn-primary btn" onClick={() => fileInputRef.current?.click()}>
+              <Upload size={14} /> 选择文件
+            </button>
+          </div>
         </div>
 
         {/* 文件列表 */}
@@ -232,14 +269,17 @@ export default function ImportPage() {
             {files.map((f, idx) => (
               <div
                 key={idx}
-                className={`flex items-center gap-3 p-3 rounded-md border cursor-pointer transition-colors ${
-                  activeFileIdx === idx ? 'border-accent bg-bg3' : 'border-rule hover:border-blue/50'
+                className={`flex items-center gap-3 p-3 rounded-md border transition-colors ${
+                  f.skippedByFilter ? 'border-rule opacity-60'
+                    : activeFileIdx === idx ? 'border-accent bg-bg3 cursor-pointer'
+                    : 'border-rule hover:border-blue/50 cursor-pointer'
                 }`}
-                onClick={() => switchFile(idx)}
+                onClick={() => !f.skippedByFilter && switchFile(idx)}
               >
                 <FileText size={18} className="text-muted" />
                 <div className="flex-1 min-w-0">
                   <div className="truncate text-sm">{f.label}</div>
+                  {f.path && <div className="text-[11px] text-muted truncate" title={f.path}>{f.path}</div>}
                   <div className="text-xs flex items-center gap-2 mt-0.5">
                     {f.status === 'parsing' && <span className="text-muted flex items-center gap-1"><Search size={12} className="animate-pulse" /> 解析中...</span>}
                     {f.status === 'ready' && <><span className="text-accent">✓ {f.sourceLabel}</span><span className="text-muted">· {f.rows.length} 行</span></>}
@@ -247,11 +287,13 @@ export default function ImportPage() {
                     {f.status === 'pending' && <span className="text-muted">等待中</span>}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="p-1 rounded hover:bg-bg3 text-muted hover:text-accent2"
-                  onClick={e => { e.stopPropagation(); removeFile(idx) }}
-                ><X size={14} /></button>
+                {!f.skippedByFilter && (
+                  <button
+                    type="button"
+                    className="p-1 rounded hover:bg-bg3 text-muted hover:text-accent2"
+                    onClick={e => { e.stopPropagation(); removeFile(idx) }}
+                  ><X size={14} /></button>
+                )}
               </div>
             ))}
           </div>
