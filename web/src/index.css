@@ -11,6 +11,20 @@
   --rule: #2a2f3e;
   --accent: #00d4aa;
   --accent2: #ff6b9d;
+  --on-accent: #0f1218;
+
+  /* Tailwind 颜色通道：支持 bg-bg2/95 这类透明度修饰符 */
+  --tw-bg: 15 18 24;
+  --tw-bg2: 22 26 36;
+  --tw-bg3: 30 35 50;
+  --tw-ink: 228 231 237;
+  --tw-muted: 139 147 167;
+  --tw-rule: 42 47 62;
+  --tw-accent: 0 212 170;
+  --tw-accent2: 255 107 157;
+  --tw-blue: 93 169 255;
+  --tw-amber: 255 180 84;
+  --tw-purple: 181 128 255;
 
   /* 共享侧栏 rail.css 依赖的宿主设计令牌（与本站配色保持一致） */
   --surface: rgba(255, 255, 255, 0.04);
@@ -22,6 +36,43 @@
   --grad: linear-gradient(120deg, #00d4aa 0%, #5da9ff 100%);
   --font-display: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
+
+/* 白天模式：本地配色 + 共享侧栏令牌一起切换（rail.js 会跟随 data-theme） */
+[data-theme="light"] {
+  --bg: #f6f7fb;
+  --bg2: #ffffff;
+  --bg3: #eef0f6;
+  --ink: #1c2230;
+  --muted: #6b7280;
+  --rule: #dfe3ee;
+  --accent: #008f78;
+  --accent2: #d9466f;
+  --on-accent: #ffffff;
+
+  --tw-bg: 246 247 251;
+  --tw-bg2: 255 255 255;
+  --tw-bg3: 238 240 246;
+  --tw-ink: 28 34 48;
+  --tw-muted: 107 114 128;
+  --tw-rule: 223 227 238;
+  --tw-accent: 0 143 120;
+  --tw-accent2: 217 70 111;
+  --tw-blue: 37 99 235;
+  --tw-amber: 180 83 9;
+  --tw-purple: 124 58 237;
+
+  --surface: rgba(255, 255, 255, 0.7);
+  --surface-hover: rgba(255, 255, 255, 0.96);
+  --border: rgba(15, 18, 30, 0.08);
+  --border-strong: rgba(15, 18, 30, 0.15);
+  --text: #14161d;
+  --text-soft: #464b57;
+  --grad: linear-gradient(120deg, #008f78 0%, #2563eb 100%);
+}
+
+/* 强调色上的文字：深色模式用深字，白天模式用白字 */
+.on-accent { color: var(--on-accent); }
+
 
 html, body, #root { height: 100%; }
 
@@ -68,9 +119,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent); }
   cursor: pointer; transition: all 0.15s;
 }
 .btn:hover { border-color: var(--accent); }
-.btn-primary { background: var(--accent); color: #0f1218; border-color: var(--accent); }
+.btn-primary { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 .btn-primary:hover { opacity: 0.9; }
-.btn-danger { background: var(--accent2); color: #0f1218; border-color: var(--accent2); }
+.btn-danger { background: var(--accent2); color: var(--on-accent); border-color: var(--accent2); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 /* 徽章 */

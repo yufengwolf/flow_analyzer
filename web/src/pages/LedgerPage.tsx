@@ -4,6 +4,7 @@ import { useApp } from '@/store/app'
 import { listGroups, listEntriesByGroup, listOwners, listCategories, listSources, deleteEntries, type GroupItem } from '@/core/ledger'
 import type { LedgerEntry } from '@/core/types'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
+import { useI18n } from '@/i18n'
 
 interface ExpandedGroup { counterparty: string; rows: LedgerEntry[] }
 
@@ -32,6 +33,7 @@ function getModifyMark(r: LedgerEntry): ModifyMark | null {
 }
 
 export default function LedgerPage() {
+  const { t } = useI18n()
   const { owners, setOwners, ownerFilter, setOwnerFilter } = useApp()
   const [groups, setGroups] = useState<GroupItem[]>([])
   const [total, setTotal] = useState(0)
@@ -102,11 +104,11 @@ export default function LedgerPage() {
   const totalPages = Math.ceil(total / pageSize)
 
   return (
-    <div className="p-6 max-w-7xl">
+    <div className="px-[5%] py-6">
       <div className="flex items-center justify-between mb-4">
-        <h1 className="text-2xl font-bold">📋 流水</h1>
-        <button className="btn" onClick={loadGroups} title="刷新">
-          <RefreshCw size={14} /> 刷新
+        <h1 className="text-2xl font-bold">{t("📋 流水")}</h1>
+        <button className="btn" onClick={loadGroups} title={t("刷新")}>
+          <RefreshCw size={14} /> {t("刷新")}
         </button>
       </div>
 
@@ -114,60 +116,60 @@ export default function LedgerPage() {
       <div className="card mb-4">
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 items-end">
           <div>
-            <label className="text-xs text-muted block mb-1">归属人</label>
+            <label className="text-xs text-muted block mb-1">{t("归属人")}</label>
             <select value={ownerFilter} onChange={e => { setOwnerFilter(e.target.value); setPage(1) }} className="w-full">
-              <option value="">全部</option>
+              <option value="">{t("全部")}</option>
               {owners.map(o => <option key={o} value={o}>{o}</option>)}
             </select>
           </div>
           <div>
-            <label className="text-xs text-muted block mb-1">方向</label>
+            <label className="text-xs text-muted block mb-1">{t("方向")}</label>
             <select value={direction} onChange={e => { setDirection(e.target.value); setPage(1) }} className="w-full">
-              <option value="">全部</option>
-              <option value="expense">支出</option>
-              <option value="income">收入</option>
-              <option value="transfer">转账</option>
-              <option value="refund">退款</option>
-              <option value="ignore">忽略</option>
+              <option value="">{t("全部")}</option>
+              <option value="expense">{t("支出")}</option>
+              <option value="income">{t("收入")}</option>
+              <option value="transfer">{t("转账")}</option>
+              <option value="refund">{t("退款")}</option>
+              <option value="ignore">{t("忽略")}</option>
             </select>
           </div>
           <div>
-            <label className="text-xs text-muted block mb-1">平台</label>
+            <label className="text-xs text-muted block mb-1">{t("平台")}</label>
             <select value={source} onChange={e => { setSource(e.target.value); setPage(1) }} className="w-full">
-              <option value="">全部</option>
+              <option value="">{t("全部")}</option>
               {dynSources.map(s => <option key={s} value={s}>{s}</option>)}
             </select>
           </div>
           <div>
-            <label className="text-xs text-muted block mb-1">一级分类</label>
+            <label className="text-xs text-muted block mb-1">{t("一级分类")}</label>
             <select value={category} onChange={e => { setCategory(e.target.value); setPage(1) }} className="w-full">
-              <option value="">全部</option>
+              <option value="">{t("全部")}</option>
               {dynCategories.map(c => <option key={c} value={c}>{c}</option>)}
             </select>
           </div>
           <div>
-            <label className="text-xs text-muted block mb-1">关键词</label>
+            <label className="text-xs text-muted block mb-1">{t("关键词")}</label>
             <input
               type="text"
               value={keyword}
               onChange={e => { setKeyword(e.target.value); setPage(1) }}
-              placeholder="对方/说明"
+              placeholder={t("对方/说明")}
               className="w-full"
             />
           </div>
           <div className="flex gap-2">
             <div className="flex-1">
-              <label className="text-xs text-muted block mb-1">排序</label>
+              <label className="text-xs text-muted block mb-1">{t("排序")}</label>
               <select value={`${sortBy}_${sortDir}`}
                 onChange={e => {
                   const [b, d] = e.target.value.split('_') as ['time' | 'amount', 'desc' | 'asc']
                   setSortBy(b); setSortDir(d); setPage(1)
                 }}
                 className="w-full">
-                <option value="time_desc">时间 新→旧</option>
-                <option value="time_asc">时间 旧→新</option>
-                <option value="amount_desc">金额 高→低</option>
-                <option value="amount_asc">金额 低→高</option>
+                <option value="time_desc">{t("时间 新→旧")}</option>
+                <option value="time_asc">{t("时间 旧→新")}</option>
+                <option value="amount_desc">{t("金额 高→低")}</option>
+                <option value="amount_asc">{t("金额 低→高")}</option>
               </select>
             </div>
           </div>
@@ -178,17 +180,17 @@ export default function LedgerPage() {
       {(selectedIds.size > 0 || groups.length > 0) && (
         <div className="flex items-center justify-between mb-3">
           <div className="text-sm text-muted">
-            共 <strong className="text-ink">{total}</strong> 个对方 · 当前页 {groups.length} 个
-            {selectedIds.size > 0 && <span className="ml-3 text-accent">已选 {selectedIds.size} 条</span>}
+            {t("共 {total} 个对方 · 当前页 {page} 个", { total, page: groups.length })}
+            {selectedIds.size > 0 && <span className="ml-3 text-accent">{t("已选 {count} 条", { count: selectedIds.size })}</span>}
           </div>
           <div className="flex gap-2">
             {selectedIds.size > 0 && (
               <button className="btn-danger btn flex items-center gap-2" onClick={doDelete}>
-                <Trash2 size={14} /> 删除选中
+                <Trash2 size={14} /> {t("删除选中")}
               </button>
             )}
             <button className="btn" onClick={toggleSelectAllVisible} disabled={expanded.length === 0}>
-              全选展开行
+              {t("全选展开行")}
             </button>
           </div>
         </div>
@@ -198,7 +200,7 @@ export default function LedgerPage() {
       {total === 0 && (
         <div className="card empty">
           <Filter size={32} className="mx-auto mb-3 opacity-50" />
-          <div>没有匹配的流水</div>
+          <div>{t("没有匹配的流水")}</div>
         </div>
       )}
 
@@ -208,15 +210,15 @@ export default function LedgerPage() {
           <thead>
             <tr>
               <th className="w-[36px]"></th>
-              <th>对方账户</th>
-              <th className="w-[110px]">最后交易</th>
-              <th className="w-[80px]">平台</th>
-              <th className="w-[96px] text-right">收入</th>
-              <th className="w-[96px] text-right">支出</th>
-              <th className="w-[86px] text-right">转账</th>
-              <th className="w-[100px]">分类</th>
-              <th className="w-[210px]">备注</th>
-              <th className="w-[60px] text-right">笔数</th>
+              <th>{t("对方账户")}</th>
+              <th className="w-[110px]">{t("最后交易")}</th>
+              <th className="w-[80px]">{t("平台")}</th>
+              <th className="w-[96px] text-right">{t("收入")}</th>
+              <th className="w-[96px] text-right">{t("支出")}</th>
+              <th className="w-[86px] text-right">{t("转账")}</th>
+              <th className="w-[100px]">{t("分类")}</th>
+              <th className="w-[210px]">{t("备注")}</th>
+              <th className="w-[60px] text-right">{t("笔数")}</th>
             </tr>
           </thead>
           <tbody>
@@ -247,7 +249,7 @@ export default function LedgerPage() {
                     <td className="text-xs">{g.category || '-'}</td>
                     <td className="text-xs">
                       {g.modified > 0
-                        ? <span className="text-accent2" title="退款对账修改过的笔数">已改 {g.modified}</span>
+                        ? <span className="text-accent2" title={t("退款对账修改过的笔数")}>已改 {g.modified}</span>
                         : <span className="text-muted">-</span>}
                     </td>
                     <td className="text-right font-mono text-sm">{g.count}</td>
@@ -287,9 +289,9 @@ export default function LedgerPage() {
       {/* 分页 */}
       {totalPages > 1 && (
         <div className="flex items-center justify-center gap-2 mt-6">
-          <button className="btn" disabled={page === 1} onClick={() => setPage(p => p - 1)}>上一页</button>
-          <span className="text-sm text-muted">第 {page} / {totalPages} 页（每页 {pageSize} 个对方）</span>
-          <button className="btn" disabled={page === totalPages} onClick={() => setPage(p => p + 1)}>下一页</button>
+          <button className="btn" disabled={page === 1} onClick={() => setPage(p => p - 1)}>{t("上一页")}</button>
+          <span className="text-sm text-muted">{t("第 {page} / {pages} 页（每页 {size} 个对方）", { page, pages: totalPages, size: pageSize })}</span>
+          <button className="btn" disabled={page === totalPages} onClick={() => setPage(p => p + 1)}>{t("下一页")}</button>
         </div>
       )}
     </div>

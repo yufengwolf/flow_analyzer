@@ -3,8 +3,10 @@ import { ChevronDown, ChevronRight, Trash2, FileText, User, Plus, Minus } from '
 import { listBatches, listEntriesByBatch, deleteBatch } from '@/core/ledger'
 import type { ImportBatch, LedgerEntry } from '@/core/types'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
+import { useI18n } from '@/i18n'
 
 export default function SeedPage() {
+  const { t } = useI18n()
   const [batches, setBatches] = useState<ImportBatch[]>([])
   const [expanded, setExpanded] = useState<Record<number, LedgerEntry[]>>({})
 
@@ -43,22 +45,22 @@ export default function SeedPage() {
   const totalSkipped = batches.reduce((a, b) => a + (b.skipped || 0), 0)
 
   return (
-    <div className="p-6 max-w-5xl">
-      <h1 className="text-2xl font-bold mb-1">🧩 导入批次</h1>
-      <p className="text-muted mb-4">每一次文件导入都生成一个批次，可以单独删除某一份账单及其关联的全部流水</p>
+    <div className="px-[5%] py-6">
+      <h1 className="text-2xl font-bold mb-1">{t("🧩 导入批次")}</h1>
+      <p className="text-muted mb-4">{t("每一次文件导入都生成一个批次，可以单独删除某一份账单及其关联的全部流水")}</p>
 
       {/* 统计 */}
       <div className="grid grid-cols-3 gap-4 mb-6">
         <div className="card">
-          <div className="text-muted text-xs mb-1">批次总数</div>
+          <div className="text-muted text-xs mb-1">{t("批次总数")}</div>
           <div className="text-2xl font-bold text-ink">{batches.length}</div>
         </div>
         <div className="card">
-          <div className="text-muted text-xs mb-1">累计入库</div>
+          <div className="text-muted text-xs mb-1">{t("累计入库")}</div>
           <div className="text-2xl font-bold text-accent">{totalRows}</div>
         </div>
         <div className="card">
-          <div className="text-muted text-xs mb-1">累计重复</div>
+          <div className="text-muted text-xs mb-1">{t("累计重复")}</div>
           <div className="text-2xl font-bold text-muted">{totalSkipped}</div>
         </div>
       </div>
@@ -66,7 +68,7 @@ export default function SeedPage() {
       {batches.length === 0 ? (
         <div className="card empty">
           <FileText size={32} className="mx-auto mb-3 opacity-50" />
-          <div>还没有导入过任何文件</div>
+          <div>{t("还没有导入过任何文件")}</div>
         </div>
       ) : (
         <div className="space-y-3">
@@ -94,7 +96,7 @@ export default function SeedPage() {
                     className="btn-danger btn text-xs px-3 py-1 flex items-center gap-1"
                     onClick={e => { e.stopPropagation(); doDelete(b) }}
                   >
-                    <Trash2 size={12} /> 删除批次
+                    <Trash2 size={12} /> {t("删除批次")}
                   </button>
                 </div>
                 {rows && rows.length > 0 && (
@@ -102,12 +104,12 @@ export default function SeedPage() {
                     <table className="text-xs">
                       <thead>
                         <tr>
-                          <th className="w-[110px]">时间</th>
-                          <th className="w-[70px]">方向</th>
-                          <th className="w-[80px] text-right">金额</th>
-                          <th>对方</th>
-                          <th>说明</th>
-                          <th className="w-[100px]">分类</th>
+                          <th className="w-[110px]">{t("时间")}</th>
+                          <th className="w-[70px]">{t("方向")}</th>
+                          <th className="w-[80px] text-right">{t("金额")}</th>
+                          <th>{t("对方")}</th>
+                          <th>{t("说明")}</th>
+                          <th className="w-[100px]">{t("分类")}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -126,7 +128,7 @@ export default function SeedPage() {
                   </div>
                 )}
                 {rows && rows.length === 0 && (
-                  <div className="bg-bg3/20 border-t border-rule text-muted text-xs py-3 px-4">（这批流水全部被重复跳过了）</div>
+                  <div className="bg-bg3/20 border-t border-rule text-muted text-xs py-3 px-4">{t("（这批流水全部被重复跳过了）")}</div>
                 )}
               </div>
             )
