@@ -107,6 +107,25 @@ export default function SettingsPage() {
     setTimeout(() => setMsg(null), 3000)
   }
 
+  const doRebuildTaxonomy = async () => {
+    if (
+      !confirm(
+        '按 seeds/keywords.json 重建分类？\n\n会清空当前所有一级、二级和关键词（包含你手动添加的），然后按 seeds 重新播种并重算历史流水。',
+      )
+    ) {
+      return
+    }
+    const { rebuildFromSeeds } = await import('@/core/seed')
+    try {
+      const result = await rebuildFromSeeds()
+      await refresh()
+      setMsg(`✅ 已重建 ${result.categories} 个一级分类，重算 ${result.reclassified} 条流水`)
+      setTimeout(() => setMsg(null), 4000)
+    } catch (e: any) {
+      alert('❌ 重建失败：' + (e?.message ?? e))
+    }
+  }
+
   return (
     <div className="p-6 max-w-3xl">
       <h1 className="text-2xl font-bold mb-6">⚙️ 设置</h1>
@@ -168,11 +187,17 @@ export default function SettingsPage() {
       <div className="card mb-4">
         <div className="font-semibold mb-3">种子数据</div>
         <div className="text-xs text-muted mb-4">
-          系统关键词（分类规则）和家庭名单。从 monorepo 根 seeds/*.json 播种，web 版不直接修改这些 JSON 文件。
+          分类和关键词从 monorepo 根 seeds/keywords.json 播种（一级 = JSON 的键，二级 = 键下的对象，默认都在「未分类」）。
+          改了 seeds 文件后，点下面「从 seeds 重建分类」才会生效。
         </div>
-        <button className="btn" onClick={doResetSeeds}>
-          <RefreshCw size={14} /> 重新播种（清空自定义关键词 + 恢复系统关键词）
-        </button>
+        <div className="flex gap-2 flex-wrap">
+          <button className="btn-danger btn" onClick={doRebuildTaxonomy}>
+            <RotateCcw size={14} /> 从 seeds 重建分类
+          </button>
+          <button className="btn" onClick={doResetSeeds}>
+            <RefreshCw size={14} /> 重新播种（清空自定义关键词 + 恢复系统关键词）
+          </button>
+        </div>
       </div>
 
       {/* 危险操作 */}

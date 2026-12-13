@@ -806,6 +806,27 @@ $("reclassify-btn").addEventListener("click", async () => {
   }
 });
 
+$("rebuild-seeds-btn").addEventListener("click", async () => {
+  const ok = confirm(
+    "按 seeds/keywords.json 重建分类？\n\n会清空当前所有一级、二级和关键词（包含你在页面上手动添加的），然后按 seeds 重新播种并重算历史流水。",
+  );
+  if (!ok) {
+    return;
+  }
+  const msg = $("rules-msg");
+  try {
+    msg.textContent = "正在按 seeds 重建分类…";
+    const result = await api("api/rules/rebuild-seeds", { method: "POST" });
+    msg.textContent = `已重建 ${result.categories.length} 个一级分类，重算 ${result.reclassified} 条流水。`;
+    selectedPrimary = "";
+    selectedSecondary = RESERVED_SECONDARY;
+    loadRules();
+    loadLedger();
+  } catch (error) {
+    msg.textContent = error.message;
+  }
+});
+
 $("keyword-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (!selectedPrimary) {

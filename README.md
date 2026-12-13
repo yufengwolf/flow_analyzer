@@ -15,8 +15,7 @@ flow-analyzer/
 
 | 文件 | 内容 |
 |---|---|
-| `categories.json` | 首次启动播种的 7 个一级分类（之后由用户在页面增删改） |
-| `keywords.json` | 一级 → 二级 → 关键词；默认词都在「未分类」，可自行新建二级并挪词 |
+| `keywords.json` | 一级 → 二级 → 关键词；一级即文件的键，默认词都在「未分类」 |
 | `platform_map.json` | 平台原分类 → 系统分类映射 |
 | `channels.json` | 消费渠道列表 |
 | `family_accounts.json` | 家庭名单（匹配即忽略） |
@@ -54,8 +53,8 @@ npm run build     # 产出 dist/，直接扔 Cloudflare Pages
 
 ## 种子同步
 
-- `categories.json` / `keywords.json`：**只在首次运行时播种到数据库**，之后分类和关键词以页面维护为准。
-  改完要让改动生效需要清库重来（web：设置 → 删除浏览器内全部数据；py：删掉 `py/db/flow.db`）
+- `keywords.json`：**只在首次运行、或点击「从 seeds 重建分类」时播种**，之后分类和关键词以页面维护为准
+  （web：设置 → 从 seeds 重建分类；py：规则页同名按钮 / `dispatch("rebuild_from_seeds")`）
 - `platform_map.json` / `channels.json`：每次启动实时读取，改完重启即生效
 - `family_accounts.json`：仅首次播种
 - web 版由 `vite.config.ts` 的 `copy-seeds` 插件在 dev / build 时拷贝到 `public/seeds/`
@@ -72,8 +71,8 @@ npm run build     # 产出 dist/，直接扔 Cloudflare Pages
 
 ## 分类体系
 
-- 一级分类：数据库 `categories` 表，首次启动预置 7 个，之后可自由新增 / 改名 / 删除
-- 二级分类：数据库 `subcategories` 表，默认不预置，由用户按需添加；每个一级下有隐式「未分类」桶
+- 一级分类：数据库 `categories` 表，首次启动（或点「从 seeds 重建分类」）时按 `keywords.json` 的键创建
+- 二级分类：数据库 `subcategories` 表，来自 `keywords.json` 各一级下的二级键；「未分类」为隐式桶
 - 关键词：数据库 `category_keywords` 表，路径统一 `一级/二级`，一级关键词落在 `一级/未分类`
 - 兜底：关键词未命中 → 平台映射到一级 + 「未分类」；完全无匹配 → 一级「未分类」
 - 改名一级会级联更新二级、关键词和历史流水；删除一级则历史流水归入「未分类」

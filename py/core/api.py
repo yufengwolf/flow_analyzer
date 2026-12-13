@@ -32,6 +32,7 @@ from .rules import (
     rename_subcategory,
 )
 from .settings import load_settings, save_settings
+from .seed import rebuild_from_seeds
 from .snapshot import force_reclassify, load_applied_backup
 
 _DT_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d")
@@ -151,6 +152,11 @@ def _do_force_reclassify(session: Session, params: dict) -> dict:
     return force_reclassify(session, progress=params.get("progress"))
 
 
+def _do_rebuild_from_seeds(session: Session, params: dict) -> dict:
+    """清空分类体系，按 seeds/keywords.json 重建并重算流水。"""
+    return rebuild_from_seeds(session)
+
+
 def _do_add_keywords(session: Session, params: dict) -> dict:
     return add_keywords(session, params.get("category", ""), params.get("raw", ""))
 
@@ -256,6 +262,7 @@ _ACTIONS: dict[str, Callable[[Session, dict], Any]] = {
     "get_settings": _do_get_settings,
     "save_settings": _do_save_settings,
     "force_reclassify": _do_force_reclassify,
+    "rebuild_from_seeds": _do_rebuild_from_seeds,
     "add_keywords": _do_add_keywords,
     "delete_keyword": _do_delete_keyword,
     "add_category": _do_add_category,

@@ -1,12 +1,13 @@
 // 播种与迁移
-// 1. 一级分类：首次播种 seeds/categories.json（7 个），之后完全由用户维护
-// 2. 二级分类：不预置，由用户自行添加
-// 3. 系统关键词：上提为「一级/未分类」，旧库里的「一级/二级」系统关键词自动迁移
+// 1. 一级分类：首次播种 seeds/keywords.json 的键（顺序即显示顺序），之后完全由用户维护
+// 2. 二级分类：默认只有「未分类」桶，其余由用户或 seeds 里的二级键决定
+// 3. 系统关键词：按 seeds 里的「一级/二级」播种
 // 4. 家庭名单：仅首次播种
 
 import { getDB } from './storage'
 import { loadSeeds } from './taxonomy'
 import { RESERVED_SECONDARY } from './constants'
+import { reclassifyAll } from './classify'
 
 export async function ensureSeeded(): Promise<void> {
   const db = await getDB()
@@ -22,10 +23,10 @@ export async function ensureSeeded(): Promise<void> {
 
   const firstRun = !meta('seeded_at')
 
-  // 1. 一级分类：只在从未播种过时填充，之后完全由用户维护
+  // 1. 一级分类：只在从未播种过时填充，来源是 keywords.json 的键，之后完全由用户维护
   const catCount = db.exec('SELECT COUNT(*) as c FROM categories')[0]?.c ?? 0
   if (!meta('categories_seeded') && catCount === 0) {
-    seeds.categories.forEach((name, i) => {
+    Object.keys(seeds.keywords).forEach((name, i) => {
       db.run('INSERT OR IGNORE INTO categories(name, sort, origin) VALUES (?, ?, ?)', [name, i, 'system'])
     })
     setMeta('categories_seeded', new Date().toISOString())
@@ -50,6 +51,13 @@ export async function ensureSeeded(): Promise<void> {
     `DELETE FROM category_keywords
       WHERE origin = 'system'
         AND id NOT IN (SELECT MIN(id) FROM category_keywords GROUP BY category, word)`,
+  )
+  // 指向已不存在的一级（seeds 改名 / 删了一级）的系统关键词一并清掉
+  db.run(
+    `DELETE FROM category_keywords
+      WHERE origin = 'system'
+        AND (instr(category, '/') = 0
+             OR substr(category, 1, instr(category, '/') - 1) NOT IN (SELECT name FROM categories))`,
   )
 
   // 3. 首次播种系统关键词（全部挂一级的未分类桶）
@@ -101,4 +109,18 @@ export async function ensureSeeded(): Promise<void> {
   if (firstRun) setMeta('seeded_at', new Date().toISOString())
 
   await db.save()
+}
+
+/** 清空一级 / 二级 / 全部关键词，按 seeds/keywords.json 重建，并重算历史流水 */
+export async function rebuildFromSeeds(): Promise<{ categories: number; reclassified: number }> {
+  const db = await getDB()
+  db.run('DELETE FROM category_keywords')
+  db.run('DELETE FROM subcategories')
+  db.run('DELETE FROM categories')
+  db.run(`DELETE FROM app_meta WHERE key IN ('categories_seeded', 'seeded_at', 'keyword_paths_migrated')`)
+  await db.save()
+  await ensureSeeded()
+  const result = await reclassifyAll()
+  const rows = db.exec('SELECT COUNT(*) as c FROM categories') as { c: number }[]
+  return { categories: rows[0]?.c ?? 0, reclassified: result.updated }
 }

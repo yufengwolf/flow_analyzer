@@ -34,7 +34,7 @@ tests/test_refactor.py      重构一致性校验：对比重构前代码的输�
 
 ## 配置
 
-- 一级分类：数据库 `categories` 表。首次启动从根 `seeds/categories.json` 播种 7 个常见分类，之后可在页面自由新增 / 改名 / 删除
+- 一级分类：数据库 `categories` 表。首次启动或点「从 seeds 重建分类」时，按根 `seeds/keywords.json` 的键创建；之后可在页面自由新增 / 改名 / 删除
 - 二级分类：数据库 `subcategories` 表。默认不预置，由用户按需添加；每个一级下都有隐式「未分类」桶
 - 关键词：数据库 `category_keywords` 表，路径统一为 `一级/二级`。首次启动从根 `seeds/keywords.json` 播种（一级 → 二级 → 词，默认全部在「未分类」；可自行新建二级并把词挪进去）
 - 流水库：`db/flow.db`（WAL 模式，支持多进程并发访问）

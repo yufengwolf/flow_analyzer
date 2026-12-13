@@ -3,16 +3,10 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from .models import AppMeta, Category, CategoryKeyword, FamilyAccount, LedgerEntry, Subcategory
-from .taxonomy import (
-    RESERVED_SECONDARY,
-    SEED,
-    SEED_PRIMARIES,
-    load_keywords,
-)
+from .models import AppMeta, Category, CategoryKeyword, FamilyAccount, Subcategory
+from .taxonomy import RESERVED_SECONDARY, SEED, load_keywords
 
 
 def _meta(session: Session) -> dict[str, str]:
@@ -27,21 +21,11 @@ def _set_meta(session: Session, key: str, value: str) -> None:
         row.value = value
 
 
-def _legacy_primary_names(session: Session) -> list[str]:
-    """旧库的一级分类来自 category_rules 表（该表已不再使用，仅作升级数据来源）。"""
-    try:
-        rows = session.execute(text("SELECT category FROM category_rules ORDER BY sort, id")).all()
-    except Exception:  # 全新库没有这张表
-        return []
-    return [str(row[0]) for row in rows if row and row[0]]
-
-
 def _seed_categories(session: Session) -> None:
-    """一级分类：只在 categories 表为空时播种，之后完全由用户维护。"""
+    """一级分类：只在一级分类表为空时播种，来源是 keywords.json 的键（顺序即显示顺序）。"""
     if session.query(Category).count() > 0:
         return
-    names = _legacy_primary_names(session) or SEED_PRIMARIES
-    for index, name in enumerate(names):
+    for index, name in enumerate(load_keywords().keys()):
         session.add(Category(name=name, sort=index, origin="system"))
     session.flush()
 
@@ -64,7 +48,7 @@ def _dedupe_system_keywords(session: Session) -> None:
 
 
 def _migrate_keyword_paths(session: Session) -> None:
-    """系统关键词统一挂到「一级/未分类」；扁平路径补上 /未分类。幂等。"""
+    """旧库一次性迁移：历史关键词路径统一到「一级/未分类」。"""
     rows = session.query(CategoryKeyword).all()
     existing = {(row.category, row.word): row for row in rows}
     for row in rows:
@@ -111,7 +95,7 @@ def _ensure_subcategory(session: Session, primary: str, name: str, origin: str =
 
 
 def _seed_system_keywords(session: Session) -> None:
-    """首次启动把 seeds/keywords.json 播种到「一级/二级」，默认二级为「未分类」。"""
+    """把 seeds/keywords.json 播种到「一级/二级」，默认二级为「未分类」。"""
     names = {row.name for row in session.query(Category).all()}
     seen: set[tuple[str, str]] = set()
     sort = 0
@@ -134,38 +118,56 @@ def _seed_system_keywords(session: Session) -> None:
 
 
 def _sync_subcategories_from_keywords(session: Session) -> None:
-    """用户关键词里的「一级/二级」路径同步进 subcategories 表。幂等。"""
+    """关键词里的「一级/二级」路径同步进 subcategories 表（只同步现存一级）。幂等。"""
+    valid = {row.name for row in session.query(Category).all()}
     for row in session.query(CategoryKeyword).all():
         if "/" not in row.category:
             continue
         primary, secondary = row.category.split("/", 1)
-        _ensure_subcategory(session, primary, secondary, origin="user")
+        if primary in valid:
+            _ensure_subcategory(session, primary, secondary, origin="user")
+
+
+def _drop_orphan_system_keywords(session: Session) -> None:
+    """清掉一级已不存在（被删除 / 被 seeds 改名）的系统关键词。"""
+    valid = {row.name for row in session.query(Category).all()}
+    for row in session.query(CategoryKeyword).filter(CategoryKeyword.origin == "system").all():
+        primary = row.category.split("/", 1)[0]
+        if primary not in valid:
+            session.delete(row)
+    session.flush()
 
 
 def seed_defaults(session: Session) -> None:
     meta = _meta(session)
     first_run = "seeded_at" not in meta
-    has_data = (
-        session.query(CategoryKeyword).count() > 0
-        or session.query(LedgerEntry).count() > 0
-        or bool(_legacy_primary_names(session))
-    )
-    upgrade = first_run and has_data
+    # 一级分类表为空 = 全新库，或从旧版升级（旧版没有 categories 表）
+    fresh_taxonomy = session.query(Category).count() == 0
 
     _seed_categories(session)
-    _dedupe_system_keywords(session)
-    # 旧库一次性迁移：历史关键词路径统一到「未分类」；之后不再改写，避免冲掉自定义二级
-    if "keyword_paths_migrated" not in meta:
-        _migrate_keyword_paths(session)
+
+    if fresh_taxonomy:
+        # 系统关键词完全按 seeds 重建（旧体系作废）
+        session.query(CategoryKeyword).filter(CategoryKeyword.origin == "system").delete(
+            synchronize_session=False
+        )
+        _seed_system_keywords(session)
         _set_meta(
             session,
             "keyword_paths_migrated",
             datetime.now().isoformat(sep=" ", timespec="seconds"),
         )
-
-    # 只有全新库才播种系统关键词；老库升级不重播，避免把用户删过的系统词加回来
-    if first_run and not upgrade:
-        _seed_system_keywords(session)
+    else:
+        _dedupe_system_keywords(session)
+        # 旧库一次性迁移：之后不再改写，避免冲掉自定义二级
+        if "keyword_paths_migrated" not in meta:
+            _migrate_keyword_paths(session)
+            _set_meta(
+                session,
+                "keyword_paths_migrated",
+                datetime.now().isoformat(sep=" ", timespec="seconds"),
+            )
+        _drop_orphan_system_keywords(session)
 
     _sync_subcategories_from_keywords(session)
 
@@ -180,3 +182,28 @@ def seed_defaults(session: Session) -> None:
     if first_run:
         _set_meta(session, "seeded_at", datetime.now().isoformat(sep=" ", timespec="seconds"))
     session.flush()
+
+
+def rebuild_from_seeds(session: Session) -> dict:
+    """清空一级 / 二级 / 全部关键词，按 seeds/keywords.json 重建，并重算历史流水。"""
+    session.query(CategoryKeyword).delete(synchronize_session=False)
+    session.query(Subcategory).delete(synchronize_session=False)
+    session.query(Category).delete(synchronize_session=False)
+    session.flush()
+
+    _seed_categories(session)
+    _seed_system_keywords(session)
+    _sync_subcategories_from_keywords(session)
+
+    now = datetime.now().isoformat(sep=" ", timespec="seconds")
+    for key in ("categories_seeded", "seeded_at", "keyword_paths_migrated"):
+        _set_meta(session, key, now)
+    session.flush()
+
+    from .classify import reclassify_all
+
+    updated = reclassify_all(session)
+    names = [
+        row.name for row in session.query(Category).order_by(Category.sort, Category.id).all()
+    ]
+    return {"categories": names, "reclassified": updated}

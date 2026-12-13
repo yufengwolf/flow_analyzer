@@ -235,6 +235,11 @@ def create_app() -> FastAPI:
         """按当前规则全量重新分类（同步执行）。"""
         return dispatch("force_reclassify", session=db)
 
+    @app.post("/api/rules/rebuild-seeds")
+    def rebuild_seeds(db=Depends(db_session)) -> dict:
+        """清空一级 / 二级 / 关键词，按 seeds/keywords.json 重建并重算流水。"""
+        return dispatch("rebuild_from_seeds", session=db)
+
     @app.post("/api/rules/categories")
     def create_category(payload: dict, db=Depends(db_session)) -> dict:
         try:

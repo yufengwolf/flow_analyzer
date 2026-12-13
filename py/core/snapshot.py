@@ -15,7 +15,7 @@ from .taxonomy import SEED
 
 def _taxonomy_stamp() -> str:
     parts = []
-    for name in ("categories.json", "keywords.json", "channels.json", "platform_map.json", "family_accounts.json"):
+    for name in ("keywords.json", "channels.json", "platform_map.json", "family_accounts.json"):
         path = SEED / name
         parts.append(path.read_text(encoding="utf-8") if path.exists() else "")
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()

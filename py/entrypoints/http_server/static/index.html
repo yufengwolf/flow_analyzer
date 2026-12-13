@@ -116,9 +116,10 @@
       <section id="tab-rules" class="panel hidden">
         <article class="card stack rules-board">
           <h2>分类规则</h2>
-          <p class="hint">一级分类可自定义增删改（首次启动预置 7 个常见分类）；二级分类默认不预置，由你按需添加。关键词挂在「一级/二级」上，没有二级的归入该一级的「未分类」。</p>
+          <p class="hint">一级分类首次按 seeds/keywords.json 播种，之后可自定义增删改；二级分类默认只有「未分类」桶，可自行添加。关键词挂在「一级/二级」上。改了 seeds 文件后点「从 seeds 重建分类」生效。</p>
           <div class="inline-form">
             <button id="reclassify-btn" type="button" class="primary">重新分类</button>
+            <button id="rebuild-seeds-btn" type="button" class="danger">从 seeds 重建分类</button>
             <label class="check"><input id="use-subcategory" type="checkbox" />使用二级分类</label>
             <span id="applied-hint" class="hint"></span>
           </div>

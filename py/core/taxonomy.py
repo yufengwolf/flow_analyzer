@@ -24,10 +24,6 @@ def _load_json(path: Path) -> dict | list:
         return json.load(f)
 
 
-# 首次启动播种的一级分类（从根 seeds/categories.json 读取）
-SEED_PRIMARIES: list[str] = _load_json(_seed_path("categories.json"))  # type: ignore[assignment]
-
-
 @dataclass(frozen=True)
 class KeywordHit:
     path: str  # "一级/二级"
