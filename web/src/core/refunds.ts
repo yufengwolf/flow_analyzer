@@ -30,6 +30,7 @@ export interface RefundPairResult {
   ignored: number              // 原单无效、两边都忽略的退款笔数
   unmatched: number            // 找不到原单、保留为独立退款行的笔数
   alreadyApplied: number       // 之前已处理、本次跳过的笔数
+  retried: number              // 本次从 standalone 重新尝试配对的笔数
   totalDeducted: number        // 本次从支出扣减的总额
   details: RefundDetail[]
 }
@@ -161,14 +162,16 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
 
   const result: RefundPairResult = {
     scanned: refunds.length, paired: 0, ignored: 0, unmatched: 0, alreadyApplied: 0,
-    totalDeducted: 0, details: [],
+    retried: 0, totalDeducted: 0, details: [],
   }
 
   for (const r of refunds) {
     const amt = Number(r.amount) || 0
     const meta = refundMeta(r)
-    // applied=true 的三类都已处理；applied=false 的独立退款也已定案，都跳过
-    if (meta.applied || meta.action) {
+    // standalone 且 applied=false 的退款是可重试状态：之前没找到原单，
+    // 后来补导了原单就要重新配对；其余已定案状态直接跳过。
+    const retryableStandalone = meta.action === 'standalone' && meta.applied === false
+    if ((meta.applied || meta.action) && !retryableStandalone) {
       result.alreadyApplied++
       result.details.push({
         refundId: r.id, refundTime: r.occurred_at, refundAmount: amt,
@@ -177,6 +180,7 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       })
       continue
     }
+    if (retryableStandalone) result.retried++
 
     // 京东退款：金额字段已自带净额化（「343.60(已退款166.18)」→净额，「已全额退款」→0），
     // 独立「退款成功」行只是流水记录，若再扣减会重复。按定案：快照行与独立退款都忽略。

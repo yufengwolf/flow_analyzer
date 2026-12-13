@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict'
+import { build } from 'esbuild'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const require = createRequire(import.meta.url)
+const tmp = mkdtempSync(path.join(tmpdir(), 'flow-analyzer-p0-'))
+
+const fakeStorage = `
+export function getDB() {
+  const rows = globalThis.__FAKE_ROWS__
+  return {
+    exec(sql) {
+      if (String(sql).includes('FROM ledger_entries')) return rows
+      return []
+    },
+    run(sql, params = []) {
+      const s = String(sql)
+      const row = rows.find(r => r.id === params[params.length - 1])
+      if (!row) return
+      if (s.includes('SET raw_json = ?')) {
+        row.raw_json = params[0]
+      } else if (s.includes('SET amount = ?')) {
+        row.amount = params[0]
+        row.direction = params[1]
+        row.description = params[2]
+        row.raw_json = params[3]
+      } else if (s.includes('SET direction = ?')) {
+        row.direction = params[0]
+        row.category = params[1]
+        row.subcategory = params[2]
+      }
+    },
+    async save() {},
+  }
+}
+`
+
+try {
+  // ===== P0-1：指纹 =====
+  const specOut = path.join(tmp, 'spec.cjs')
+  await build({
+    entryPoints: [path.join(root, 'src/core/parsers/spec.ts')],
+    outfile: specOut,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20',
+    logLevel: 'silent',
+  })
+  const { parseRows, computeFingerprint } = require(specOut)
+
+  const jdSpec = {
+    key: 'jd', label: '京东', required: [],
+    fields: {
+      occurred: ['交易时间'], counterparty: ['商户名称'], description: ['交易说明'],
+      amount: ['金额'], rawCategory: ['交易分类'], paymentMethod: ['收/付款方式'],
+      status: ['交易状态'], orderId: ['交易订单号'], rawDir: ['收/支'],
+    },
+  }
+  const jdCols = ['交易时间', '商户名称', '交易说明', '金额', '收/付款方式', '交易状态', '收/支', '交易分类', '交易订单号']
+  const jdRows = [
+    ['2026-01-01 10:00:00', '京东超市', '纸巾', '25.00', '白条', '交易成功', '支出', '日用', 'JD001'],
+    ['2026-01-01 10:00:00', '京东超市', '键盘', '199.00', '白条', '交易成功', '支出', '数码', 'JD001'],
+  ]
+  const parsed = parseRows(jdSpec, jdCols, jdRows)
+  assert.equal(parsed.length, 2, '京东两行都应解析出来')
+  assert.notEqual(parsed[0].fingerprint(), parsed[1].fingerprint(), '同订单号不同商品必须不同指纹')
+
+  const again = parseRows(jdSpec, jdCols, [jdRows[0]])
+  assert.equal(again[0].fingerprint(), parsed[0].fingerprint(), '同一行重导必须得到同一指纹')
+
+  const aliBase = {
+    source: 'alipay', occurred_at: '2026-01-01 10:00:00', amount: 100,
+    counterparty: '商家', description: '订单', raw_json: {},
+  }
+  const originalFp = computeFingerprint({ ...aliBase, order_id: 'ALI123' })
+  const refundFp = computeFingerprint({ ...aliBase, order_id: 'ALI123*REF1' })
+  assert.notEqual(originalFp, refundFp, '支付宝退款单号 * 后缀必须参与指纹')
+
+  // ===== P0-2：standalone 退款重试 =====
+  const fakePath = path.join(tmp, 'fake-storage.mjs')
+  writeFileSync(fakePath, fakeStorage, 'utf8')
+  const refundsOut = path.join(tmp, 'refunds.cjs')
+  await build({
+    entryPoints: [path.join(root, 'src/core/refunds.ts')],
+    outfile: refundsOut,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20',
+    logLevel: 'silent',
+    plugins: [{
+      name: 'mock-storage',
+      setup(b) {
+        b.onResolve({ filter: /storage$/ }, args => {
+          if (args.path === './storage' && args.importer.endsWith('refunds.ts')) {
+            return { path: fakePath }
+          }
+          return undefined
+        })
+      },
+    }],
+  })
+  const { reconcileRefunds } = require(refundsOut)
+
+  const refundRow = {
+    id: 1, occurred_at: '2026-01-02 10:00:00', amount: 100, direction: 'refund',
+    source: 'alipay', category: 'ignore', subcategory: '', description: '退款',
+    order_id: 'ORDER1', raw_json: JSON.stringify({
+      '交易状态': '退款成功', '交易订单号': 'ORDER1', '收/支': '不计收支',
+    }),
+  }
+  const expenseRow = {
+    id: 2, occurred_at: '2026-01-01 10:00:00', amount: 100, direction: 'expense',
+    source: 'alipay', category: '日常购物', subcategory: '未分类', description: '购买',
+    order_id: 'ORDER1', raw_json: JSON.stringify({
+      '交易状态': '交易成功', '交易订单号': 'ORDER1', '收/支': '支出',
+    }),
+  }
+
+  globalThis.__FAKE_ROWS__ = [JSON.parse(JSON.stringify(refundRow))]
+  const first = await reconcileRefunds()
+  assert.equal(first.unmatched, 1, '只有退款时应保留为 standalone')
+
+  globalThis.__FAKE_ROWS__.push(JSON.parse(JSON.stringify(expenseRow)))
+  const second = await reconcileRefunds()
+  assert.equal(second.retried, 1, '补导原单后应重试独立退款')
+  assert.equal(second.paired, 1, '重试后应成功配对')
+  assert.equal(second.totalDeducted, 100, '本次应扣减 100')
+  const rowsAfter = globalThis.__FAKE_ROWS__
+  assert.equal(rowsAfter.find(r => r.id === 2).amount, 0, '原单应净额化为 0')
+  assert.equal(rowsAfter.find(r => r.id === 1).direction, 'ignore', '退款行应转为 ignore')
+
+  const third = await reconcileRefunds()
+  assert.equal(third.paired, 0, '第三次执行不应重复扣减')
+  assert.equal(third.retried, 0, '已配对的退款不再重试')
+
+  console.log('P0 regression tests passed: fingerprint v2 + standalone refund retry')
+} finally {
+  rmSync(tmp, { recursive: true, force: true })
+}

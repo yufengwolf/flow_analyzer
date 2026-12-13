@@ -147,7 +147,7 @@ export default function SettingsPage() {
     const { reconcileRefunds } = await import('@/core/refunds')
     try {
       const r = await reconcileRefunds()
-      setMsg(`✅ 退款对账完成：扫描 ${r.scanned} 笔 · 冲减 ${r.paired} 笔 ¥${r.totalDeducted.toFixed(2)} · 无效原单忽略 ${r.ignored} 笔 · 独立退款 ${r.unmatched} 笔 · 已处理跳过 ${r.alreadyApplied} 笔`)
+      setMsg(`✅ 退款对账完成：扫描 ${r.scanned} 笔 · 冲减 ${r.paired} 笔 ¥${r.totalDeducted.toFixed(2)} · 无效原单忽略 ${r.ignored} 笔 · 独立退款 ${r.unmatched} 笔 · 重试独立退款 ${r.retried} 笔 · 已处理跳过 ${r.alreadyApplied} 笔`)
       setTimeout(() => setMsg(null), 5000)
     } catch (e: any) {
       alert('❌ 退款对账失败：' + (e?.message ?? e))

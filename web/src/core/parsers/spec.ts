@@ -93,6 +93,49 @@ function normalize(v: any): string {
   return s
 }
 
+/** 把 raw_json 归一化成稳定字符串：key 排序、值 normalize、排除内部对账字段 */
+export function canonicalRaw(raw: Record<string, unknown>): string {
+  return JSON.stringify(
+    Object.keys(raw || {})
+      .filter(k => !k.startsWith('__'))
+      .sort()
+      .map(k => [normalize(k), normalize(raw[k])]),
+  )
+}
+
+export interface FingerprintInput {
+  source: string
+  order_id: string
+  occurred_at: string
+  amount: number
+  counterparty: string
+  description: string
+  raw_json: Record<string, unknown>
+}
+
+/**
+ * 指纹 v2：
+ * - 京东同一订单号可对应多行商品/分期，必须按整行内容区分；
+ * - 其他平台订单号唯一，加入金额/时间/对方/说明防止碰撞；
+ * - 无订单号时按整行内容区分。
+ * 不保留旧算法，升级时直接覆盖库内 fingerprint。
+ */
+export function computeFingerprint(input: FingerprintInput): string {
+  const source = normalize(input.source)
+  const orderId = normalize(input.order_id)
+  const time = normalize(input.occurred_at)
+  const amount = (Number(input.amount) || 0).toFixed(2)
+  const party = normalize(input.counterparty)
+  const desc = normalize(input.description)
+  if (source === 'jd') {
+    return crypto.SHA256(`v2|jd|${orderId}|${canonicalRaw(input.raw_json)}`).toString()
+  }
+  if (orderId) {
+    return crypto.SHA256(`v2|${source}|${orderId}|${amount}|${time}|${party}|${desc}`).toString()
+  }
+  return crypto.SHA256(`v2|${source}|${canonicalRaw(input.raw_json)}`).toString()
+}
+
 function rowMap(columns: string[], row: string[]): Record<string, string> {
   const m: Record<string, string> = {}
   for (let i = 0; i < columns.length; i++) {
@@ -211,7 +254,6 @@ export function parseRows(spec: PlatformSpec, columns: string[], rows: string[][
     const mapped = rowMap(columns, row)
     const occurredAt = parseDatetime(getField(mapped, spec.fields.occurred))
     if (!occurredAt) continue
-    const amount = parseAmount(getField(mapped, spec.fields.amount), '')
     const status = getField(mapped, spec.fields.status)
     const refundAdj = parseAmount(getField(mapped, spec.fields.amount), status) // amount 再用 status 里的退款修正
     const rawDir = getField(mapped, spec.fields.rawDir)
@@ -227,9 +269,15 @@ export function parseRows(spec: PlatformSpec, columns: string[], rows: string[][
     const source = spec.key
     const amountAbs = refundAdj
 
-    const fp = orderId
-      ? crypto.SHA256(`${source}:${orderId}`).toString()
-      : crypto.SHA256(`${source}|${occurredAt}|${amountAbs.toFixed(2)}|${getField(mapped, spec.fields.counterparty)}|${getField(mapped, spec.fields.description)}`).toString()
+    const fp = computeFingerprint({
+      source,
+      order_id: orderId,
+      occurred_at: occurredAt,
+      amount: amountAbs,
+      counterparty: getField(mapped, spec.fields.counterparty),
+      description,
+      raw_json: mapped,
+    })
 
     out.push({
       occurred_at: occurredAt,

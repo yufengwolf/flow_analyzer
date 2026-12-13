@@ -107,12 +107,17 @@ export default function ImportPage() {
 
   const buildPreview = async (rows: ParsedRow[]) => {
     const db = await getDB()
+    const existing = new Set(
+      (db.exec('SELECT fingerprint FROM ledger_entries') as { fingerprint: string }[]).map(r => r.fingerprint),
+    )
+    // 预览要同时反映库内已有和本批内部重复，避免“预览 0 重复、导入跳过多条”
+    const seen = new Set<string>()
     const prevs: PreviewRow[] = []
-    // 查已有的 fingerprint
     for (let i = 0; i < rows.length; i++) {
       const fp = rows[i].fingerprint()
-      const exist = db.exec('SELECT id FROM ledger_entries WHERE fingerprint = ?', [fp])
-      prevs.push({ row: rows[i], index: i, duplicate: exist.length > 0 })
+      const duplicate = existing.has(fp) || seen.has(fp)
+      seen.add(fp)
+      prevs.push({ row: rows[i], index: i, duplicate })
     }
     setPreview(prevs)
   }
@@ -168,6 +173,7 @@ export default function ImportPage() {
         refundMsg = ` · 退款对账 ${rr.paired} 笔已冲减支出 ¥${rr.totalDeducted.toFixed(2)}`
         if (rr.ignored) refundMsg += `，${rr.ignored} 笔无效原单忽略`
         if (rr.unmatched) refundMsg += `，${rr.unmatched} 笔独立退款`
+        if (rr.retried) refundMsg += `，重试独立退款 ${rr.retried} 笔`
       }
     } catch (e) {
       refundMsg = ' · 退款对账失败（流水已导入，可在设置里重试）'

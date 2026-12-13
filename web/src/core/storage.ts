@@ -2,6 +2,7 @@
 // sql.js 的 JS + WASM 都放在 public/sql/，运行时动态加载
 
 import { openDB } from 'idb'
+import { computeFingerprint } from './parsers/spec'
 
 const DB_NAME = 'flow-analyzer'
 const DB_STORE = 'sqlite-file'
@@ -39,6 +40,47 @@ async function saveToIndexedDB(data: Uint8Array): Promise<void> {
     },
   })
   await (await idb).put(DB_STORE, data, DB_KEY)
+}
+
+// ===== 指纹升级：直接覆盖，不做兼容双写 =====
+const FINGERPRINT_ALG = 'fingerprint-v2'
+
+function reindexFingerprints(flow: FlowDB): void {
+  const meta = flow.exec("SELECT value FROM app_meta WHERE key = 'fingerprint_alg'") as { value: string }[]
+  if (meta[0]?.value === FINGERPRINT_ALG) return
+
+  flow.run('BEGIN TRANSACTION')
+  try {
+    const rows = flow.exec(
+      'SELECT id, source, order_id, occurred_at, amount, counterparty, description, raw_json FROM ledger_entries ORDER BY id',
+    ) as any[]
+    const seen = new Set<string>()
+    for (const r of rows) {
+      let raw: Record<string, unknown> = {}
+      try {
+        const parsed = JSON.parse(r.raw_json || '{}')
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) raw = parsed
+      } catch { /* 坏数据按空 raw 处理 */ }
+      let fp = computeFingerprint({
+        source: r.source || '',
+        order_id: r.order_id || '',
+        occurred_at: r.occurred_at || '',
+        amount: Number(r.amount) || 0,
+        counterparty: r.counterparty || '',
+        description: r.description || '',
+        raw_json: raw,
+      })
+      // 极端情况下同订单同内容重复行：用 id 后缀避免违反 UNIQUE，不追溯旧算法
+      if (seen.has(fp)) fp = `${fp}#${r.id}`
+      seen.add(fp)
+      flow.run('UPDATE ledger_entries SET fingerprint = ? WHERE id = ?', [fp, r.id])
+    }
+    flow.run("INSERT OR REPLACE INTO app_meta(key, value) VALUES ('fingerprint_alg', ?)", [FINGERPRINT_ALG])
+    flow.run('COMMIT')
+  } catch (e) {
+    try { flow.run('ROLLBACK') } catch { /* 事务可能已自动回滚 */ }
+    throw e
+  }
 }
 
 // ===== SQL 初始化 =====
@@ -168,6 +210,7 @@ export async function getDB(): Promise<FlowDB> {
       },
     }
 
+    reindexFingerprints(flowDB)
     _instance = flowDB
     return flowDB
   })()
