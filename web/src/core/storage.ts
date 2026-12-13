@@ -174,3 +174,57 @@ export async function getDB(): Promise<FlowDB> {
 
   return _initPromise
 }
+
+// ===== 数据库快照（跨设备迁移）=====
+
+export interface DatabaseInfo {
+  entries: number
+  batches: number
+  categories: number
+  subcategories: number
+  keywords: number
+  familyAccounts: number
+  size: number
+}
+
+const REQUIRED_TABLES = [
+  'ledger_entries', 'import_batches', 'categories',
+  'subcategories', 'category_keywords', 'family_accounts', 'app_meta',
+]
+
+/** 校验一组字节是不是本应用可用的 SQLite 数据库，并 read出摘要 */
+export async function inspectDatabaseBytes(bytes: Uint8Array): Promise<DatabaseInfo> {
+  if (!(bytes instanceof Uint8Array) || bytes.length === 0) throw new Error('数据库文件为空')
+  const initSqlJs = await loadSqlJs()
+  const SQL = await initSqlJs({ locateFile: (f: string) => `/sql/${f}` })
+  let db: any = null
+  try {
+    db = new SQL.Database(bytes)
+    const tableRows = db.exec("SELECT name FROM sqlite_master WHERE type='table'")[0]?.values ?? []
+    const names = new Set(tableRows.map((r: any[]) => String(r[0])))
+    const missing = REQUIRED_TABLES.filter(name => !names.has(name))
+    if (missing.length) throw new Error(`不是本应用的数据库，缺少表：${missing.join('、')}`)
+    const check = db.exec('PRAGMA integrity_check')?.[0]?.values?.[0]?.[0]
+    if (check !== 'ok') throw new Error(`数据库完整性检查失败：${check ?? '未知错误'}`)
+    const count = (table: string) =>
+      Number(db.exec(`SELECT COUNT(*) FROM ${table}`)?.[0]?.values?.[0]?.[0] ?? 0)
+    return {
+      entries: count('ledger_entries'),
+      batches: count('import_batches'),
+      categories: count('categories'),
+      subcategories: count('subcategories'),
+      keywords: count('category_keywords'),
+      familyAccounts: count('family_accounts'),
+      size: bytes.length,
+    }
+  } finally {
+    try { db?.close() } catch { /* 已关闭 */ }
+  }
+}
+
+/** 用一组已校验的 SQLite 字节整体替换本地数据库；页面随后刷新即可生效 */
+export async function replaceDatabase(bytes: Uint8Array): Promise<DatabaseInfo> {
+  const info = await inspectDatabaseBytes(bytes)
+  await saveToIndexedDB(bytes)
+  return info
+}
