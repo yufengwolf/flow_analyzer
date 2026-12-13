@@ -1,0 +1,162 @@
+// sql.js + IndexedDB 封装 —— 单例 db 连接
+// sql.js 的 JS + WASM 都放在 public/sql/，运行时动态加载
+
+import { openDB } from 'idb'
+
+const DB_NAME = 'flow-analyzer'
+const DB_STORE = 'sqlite-file'
+const DB_KEY = 'main'
+
+interface SqlJsStatic {
+  Database: new (data?: Uint8Array) => any
+}
+
+interface FlowDB {
+  db: any
+  exec(sql: string, params?: any[]): any[]
+  run(sql: string, params?: any[]): void
+  insert(sql: string, params?: any[]): number
+  save(): Promise<void>
+}
+
+let _instance: FlowDB | null = null
+let _initPromise: Promise<FlowDB> | null = null
+
+// ===== IndexedDB 层 =====
+async function loadFromIndexedDB(): Promise<Uint8Array | null> {
+  const idb = openDB(DB_NAME, 1, {
+    upgrade(db) {
+      if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE)
+    },
+  })
+  return (await idb).get(DB_STORE, DB_KEY) ?? null
+}
+
+async function saveToIndexedDB(data: Uint8Array): Promise<void> {
+  const idb = openDB(DB_NAME, 1, {
+    upgrade(db) {
+      if (!db.objectStoreNames.contains(DB_STORE)) db.createObjectStore(DB_STORE)
+    },
+  })
+  await (await idb).put(DB_STORE, data, DB_KEY)
+}
+
+// ===== SQL 初始化 =====
+function schema(): string {
+  return `
+    CREATE TABLE IF NOT EXISTS import_batches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      filename TEXT NOT NULL,
+      source TEXT DEFAULT '',
+      owner TEXT DEFAULT '',
+      created_at TEXT NOT NULL,
+      row_count INTEGER DEFAULT 0,
+      inserted INTEGER DEFAULT 0,
+      skipped INTEGER DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS ledger_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      occurred_at TEXT NOT NULL,
+      amount REAL NOT NULL,
+      direction TEXT NOT NULL,
+      source TEXT NOT NULL,
+      counterparty TEXT DEFAULT '',
+      description TEXT DEFAULT '',
+      raw_category TEXT DEFAULT '',
+      category TEXT DEFAULT '',
+      subcategory TEXT DEFAULT '',
+      owner TEXT DEFAULT '',
+      payment_method TEXT DEFAULT '',
+      status TEXT DEFAULT '',
+      order_id TEXT DEFAULT '',
+      fingerprint TEXT NOT NULL UNIQUE,
+      import_batch_id INTEGER REFERENCES import_batches(id),
+      raw_json TEXT DEFAULT '{}'
+    );
+    CREATE INDEX IF NOT EXISTS idx_ledger_owner    ON ledger_entries(owner);
+    CREATE INDEX IF NOT EXISTS idx_ledger_category ON ledger_entries(category);
+    CREATE INDEX IF NOT EXISTS idx_ledger_occurred ON ledger_entries(occurred_at);
+    CREATE INDEX IF NOT EXISTS idx_ledger_dir      ON ledger_entries(direction);
+    CREATE TABLE IF NOT EXISTS category_keywords (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      category TEXT NOT NULL,
+      word TEXT NOT NULL,
+      origin TEXT DEFAULT 'system',
+      sort INTEGER DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS family_accounts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT UNIQUE NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS app_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT
+    );
+  `
+}
+
+// 等待 index.html 里的 <script src="/sql/sql-wasm.js"> 加载完成
+// sql.js 是 UMD，加载后会挂 window.initSqlJs
+async function loadSqlJs(): Promise<(opt: any) => Promise<SqlJsStatic>> {
+  // 最多等 30s
+  for (let i = 0; i < 300; i++) {
+    const fn = (globalThis as any).initSqlJs
+    if (typeof fn === 'function') return fn
+    await new Promise(r => setTimeout(r, 100))
+  }
+  throw new Error('sql.js 加载超时：请检查 /sql/sql-wasm.js 是否可访问')
+}
+
+export async function getDB(): Promise<FlowDB> {
+  if (_instance) return _instance
+  if (_initPromise) return _initPromise
+
+  _initPromise = (async () => {
+    const initSqlJs = await loadSqlJs()
+    const SQL = await initSqlJs({
+      locateFile: (f: string) => `/sql/${f}`,
+    })
+
+    const saved = await loadFromIndexedDB()
+    const db = saved ? new SQL.Database(saved) : new SQL.Database()
+
+    db.run(schema())
+
+    const flowDB: FlowDB = {
+      db,
+      exec(sql: string, params?: any[]) {
+        const safe = (params ?? []).map(v => (v === undefined ? null : v))
+        const stmt = db.prepare(sql)
+        if (safe.length) stmt.bind(safe)
+        const rows: any[] = []
+        while (stmt.step()) rows.push(stmt.getAsObject())
+        stmt.free()
+        return rows
+      },
+      run(sql: string, params?: any[]) {
+        const safe = (params ?? []).map(v => (v === undefined ? null : v))
+        db.run(sql, safe)
+      },
+      insert(sql: string, params?: any[]): number {
+        const safe = (params ?? []).map(v => (v === undefined ? null : v))
+        db.run(sql, safe)
+        // sql.js 原生 db.exec() 返回 {columns, values} 不是对象数组
+        // 必须用 stmt.getAsObject() 才能拿到 {id: 1} 格式
+        const stmt = db.prepare('SELECT last_insert_rowid() as id')
+        stmt.step()
+        const r = stmt.getAsObject()
+        stmt.free()
+        return Number(r.id ?? 0)
+      },
+      async save() {
+        const data = db.export()
+        await saveToIndexedDB(data)
+      },
+    }
+
+    _instance = flowDB
+    return flowDB
+  })()
+
+  return _initPromise
+}

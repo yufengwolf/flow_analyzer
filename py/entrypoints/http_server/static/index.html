@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>账单分析</title>
+    <link rel="stylesheet" href="static/styles.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div>
+        <p class="brand">账单分析</p>
+        <p class="sub">导入支付宝 / 微信 / 京东导出。原文件列全部留着；默认看分类结果，也可以切回原始数据。</p>
+      </div>
+      <nav class="tabs">
+        <button type="button" data-tab="ledger" class="active">流水</button>
+        <button type="button" data-tab="report">报表</button>
+        <button type="button" data-tab="rules">规则</button>
+      </nav>
+    </header>
+
+    <main>
+      <section id="tab-ledger" class="panel">
+        <form id="upload-form" class="card">
+          <label>
+            账单文件（可多选）
+            <input id="file-input" name="file" type="file" accept=".csv,.xlsx,.xlsm,text/csv" multiple required />
+          </label>
+          <label>
+            平台（可空，自动识别）
+            <select id="source-hint" name="source">
+              <option value="">自动识别</option>
+            </select>
+          </label>
+          <label>
+            归属人（本次导入全部归给同一个人）
+            <input id="owner-input" name="owner" type="text" placeholder="例如：爸爸、妈妈、小明" />
+          </label>
+          <div class="actions">
+            <button type="submit" class="primary">导入</button>
+          </div>
+          <p id="import-msg" class="hint"></p>
+        </form>
+
+        <form id="ledger-filter" class="filters">
+          <input name="q" type="search" placeholder="对方、说明、分类" />
+          <select name="owner" id="ledger-owner-filter">
+            <option value="">全部归属</option>
+          </select>
+          <select name="source">
+            <option value="">全部平台</option>
+          </select>
+          <select name="category">
+            <option value="">全部分类</option>
+          </select>
+          <select name="direction">
+            <option value="">支出/收入/转账</option>
+            <option value="expense">支出</option>
+            <option value="income">收入</option>
+            <option value="transfer">转账</option>
+            <option value="ignore">忽略</option>
+          </select>
+          <input name="start" type="date" />
+          <input name="end" type="date" />
+          <label class="check"><input name="include_ignore" type="checkbox" />含忽略</label>
+          <select name="sort">
+            <option value="time_desc">时间 ↓ 新到旧</option>
+            <option value="time_asc">时间 ↑ 旧到新</option>
+            <option value="amount_desc">金额 ↓ 高到低</option>
+            <option value="amount_asc">金额 ↑ 低到高</option>
+          </select>
+          <button type="submit" class="primary">筛选</button>
+          <button type="button" id="delete-selected-btn" class="danger" disabled>删除选中</button>
+        </form>
+        <p id="ledger-msg" class="hint"></p>
+        <div id="ledger-table"></div>
+        <div id="ledger-pager" class="pager"></div>
+      </section>
+
+      <section id="tab-report" class="panel hidden">
+        <form id="report-filter" class="filters">
+          <select name="grain">
+            <option value="month">按月</option>
+            <option value="week">按周</option>
+            <option value="year">按年</option>
+          </select>
+          <select name="kind">
+            <option value="expense">支出</option>
+            <option value="income">收入</option>
+          </select>
+          <select name="owner" id="report-owner-filter">
+            <option value="">全部归属（对比模式）</option>
+          </select>
+          <input name="start" type="date" />
+          <input name="end" type="date" />
+          <button type="submit" class="primary">查看</button>
+        </form>
+        <p id="report-total" class="total"></p>
+        <div id="report-by-owner" class="by-owner"></div>
+        <div class="report-grid">
+          <article>
+            <h2>时间</h2>
+            <div id="report-periods"></div>
+          </article>
+          <article>
+            <h2>分类</h2>
+            <div id="report-categories"></div>
+          </article>
+          <article>
+            <h2>平台</h2>
+            <div id="report-sources"></div>
+          </article>
+        </div>
+      </section>
+
+      <section id="tab-rules" class="panel hidden">
+        <article class="card stack rules-board">
+          <h2>分类规则</h2>
+          <p class="hint">分类固定为 7 个一级（含「其他」兜底桶）+ 对应二级，不能新增或删除分类，只能往固定二级里加关键词。一笔账单扫完全部关键词，最长命中决定分类；未命中归「其他」。</p>
+          <div class="inline-form">
+            <button id="reclassify-btn" type="button" class="primary">重新分类</button>
+            <label class="check"><input id="use-subcategory" type="checkbox" />使用二级分类</label>
+            <span id="applied-hint" class="hint"></span>
+          </div>
+          <div id="category-tabs" class="cat-board"></div>
+          <h2>关键词</h2>
+          <p id="keyword-hint" class="hint">先选上面的一级和二级分类。</p>
+          <div id="keyword-chips" class="chip-list"></div>
+          <form id="keyword-form" class="inline-form">
+            <input name="word" placeholder="空格或 | 批量添加，例如 星巴克 瑞幸" required />
+            <button type="submit" class="primary">添加到当前二级</button>
+          </form>
+          <p id="rules-msg" class="hint"></p>
+        </article>
+        <article class="card">
+          <h2>家庭账户（记为忽略）</h2>
+          <form id="family-form" class="stack">
+            <input name="name" placeholder="对方名称" required />
+            <button type="submit" class="primary">添加</button>
+          </form>
+          <div id="family-list"></div>
+        </article>
+      </section>
+    </main>
+    <script src="static/app.js"></script>
+  </body>
+</html>

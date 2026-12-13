@@ -1,0 +1,317 @@
+import { useRef, useState, useCallback } from 'react'
+import { Upload, User, Search, Check, AlertCircle, FileText, X } from 'lucide-react'
+import { useApp } from '@/store/app'
+import { getDB } from '@/core/storage'
+import { detectAndParse } from '@/core/parsers/detect'
+import { classifyRows } from '@/core/classify'
+import type { ParsedRow } from '@/core/parsers/detect'
+import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
+
+interface PreviewRow {
+  row: ParsedRow
+  index: number
+  duplicate: boolean
+}
+
+interface FileState {
+  file: File
+  label: string
+  status: 'pending' | 'parsing' | 'ready' | 'error'
+  source: string
+  sourceLabel: string
+  message?: string
+  rows: ParsedRow[]
+}
+
+export default function ImportPage() {
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [files, setFiles] = useState<FileState[]>([])
+  const [owner, setOwner] = useState('')
+  const [activeFileIdx, setActiveFileIdx] = useState(0)
+  const [preview, setPreview] = useState<PreviewRow[]>([])
+  const [importing, setImporting] = useState(false)
+  const [lastResult, setLastResult] = useState<string | null>(null)
+  const { owners, setOwners, setOwnerFilter } = useApp()
+
+  const handleFiles = async (fileList: FileList | null) => {
+    if (!fileList) return
+    const arr = Array.from(fileList)
+    const initial: FileState[] = arr.map(f => ({
+      file: f, label: f.name, status: 'pending',
+      source: '', sourceLabel: '', rows: [],
+    }))
+    setFiles(prev => [...prev, ...initial])
+
+    // 解析每个
+    for (let i = 0; i < initial.length; i++) {
+      const realIdx = (files.length + i)
+      const fs = initial[i]
+      setFiles(curr => curr.map((f, idx) => idx === realIdx ? { ...f, status: 'parsing' } : f))
+      try {
+        const buf = await fs.file.arrayBuffer()
+        const result = await detectAndParse(fs.file.name, buf)
+        if (!result.source) {
+          setFiles(curr => curr.map((f, idx) => idx === realIdx
+            ? { ...f, status: 'error', message: result.message || '未识别的平台格式' } : f))
+          continue
+        }
+        // 预分类
+        await classifyRows({ rows: result.rows, owner: '' })
+        setFiles(curr => curr.map((f, idx) => idx === realIdx
+          ? { ...f, status: 'ready', source: result.source, sourceLabel: result.label, rows: result.rows } : f))
+      } catch (e: any) {
+        setFiles(curr => curr.map((f, idx) => idx === realIdx
+          ? { ...f, status: 'error', message: String(e?.message ?? e) } : f))
+      }
+    }
+    setActiveFileIdx(0)
+  }
+
+  // 切换文件 → 更新预览
+  const switchFile = useCallback((idx: number) => {
+    setActiveFileIdx(idx)
+    const f = files[idx]
+    if (f?.rows.length) {
+      buildPreview(f.rows)
+    } else {
+      setPreview([])
+    }
+  }, [files])
+
+  const buildPreview = async (rows: ParsedRow[]) => {
+    const db = await getDB()
+    const prevs: PreviewRow[] = []
+    // 查已有的 fingerprint
+    for (let i = 0; i < rows.length; i++) {
+      const fp = rows[i].fingerprint()
+      const exist = db.exec('SELECT id FROM ledger_entries WHERE fingerprint = ?', [fp])
+      prevs.push({ row: rows[i], index: i, duplicate: exist.length > 0 })
+    }
+    setPreview(prevs)
+  }
+
+  const removeFile = (idx: number) => {
+    setFiles(curr => curr.filter((_, i) => i !== idx))
+    setPreview([])
+  }
+
+  const confirmImport = async () => {
+    const ready = files.filter(f => f.status === 'ready')
+    if (!ready.length) return
+    setImporting(true)
+    setLastResult(null)
+    const db = await getDB()
+    let totalInserted = 0
+    let totalSkipped = 0
+    const alreadyFps = new Set<string>(db.exec('SELECT fingerprint FROM ledger_entries').map(r => r.fingerprint as string))
+
+    for (const f of ready) {
+      const batchId = db.insert(
+        'INSERT INTO import_batches(filename, source, owner, created_at, row_count) VALUES (?, ?, ?, ?, ?)',
+        [f.label, f.source, owner || '', new Date().toISOString(), f.rows.length],
+      )
+      let inserted = 0
+      let skipped = 0
+
+      for (const row of f.rows) {
+        const fp = row.fingerprint()
+        if (alreadyFps.has(fp)) { skipped++; continue }
+        alreadyFps.add(fp)
+        db.run(`INSERT INTO ledger_entries
+          (occurred_at, amount, direction, source, counterparty, description, raw_category, category, subcategory, owner, payment_method, status, order_id, fingerprint, import_batch_id, raw_json)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [
+          row.occurred_at, row.amount, row.direction, row.source, row.counterparty,
+          row.description, row.raw_category, row.category, row.subcategory,
+          owner, row.payment_method, row.status, row.order_id, fp, batchId,
+          JSON.stringify(row.raw_json),
+        ])
+        inserted++
+      }
+      db.run('UPDATE import_batches SET inserted=?, skipped=? WHERE id=?', [inserted, skipped, batchId])
+      totalInserted += inserted
+      totalSkipped += skipped
+    }
+    await db.save()
+
+    // 刷新 owners
+    const ownersNow = db.exec("SELECT DISTINCT owner FROM ledger_entries WHERE owner IS NOT NULL AND owner != '' ORDER BY owner")
+    setOwners(ownersNow.map(r => r.owner as string))
+
+    setLastResult(`✅ 导入完成：新增 ${totalInserted} 条，重复跳过 ${totalSkipped} 条`)
+    setFiles([])
+    setPreview([])
+    setImporting(false)
+    setOwnerFilter(owner)
+  }
+
+  const activeFile = files[activeFileIdx]
+  const allReady = files.length > 0 && files.every(f => f.status === 'ready')
+
+  return (
+    <div className="p-6 max-w-6xl">
+      <h1 className="text-2xl font-bold mb-1">📥 导入账单</h1>
+      <p className="text-muted mb-6">支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv）</p>
+
+      {/* 归属人 */}
+      <div className="card mb-6">
+        <div className="flex items-center gap-4 flex-wrap">
+          <div className="flex items-center gap-2 text-sm text-muted">
+            <User size={16} />
+            <span>归属人</span>
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            {owners.map(o => (
+              <button
+                key={o}
+                type="button"
+                onClick={() => setOwner(o)}
+                className={`px-3 py-1 rounded-full text-xs border transition-colors ${
+                  owner === o ? 'bg-accent text-[#0f1218] border-accent' : 'bg-bg3 border-rule hover:border-accent'
+                }`}
+              >{o}</button>
+            ))}
+            <input
+              type="text"
+              value={owner}
+              onChange={e => setOwner(e.target.value)}
+              placeholder="或输入新归属人，如 爸爸 / 妈妈"
+              className="min-w-[200px]"
+            />
+          </div>
+        </div>
+        {owner && (
+          <div className="mt-3 text-xs text-accent">
+            本次导入的全部账单将归属到 <strong>{owner}</strong>（留空=不归属人）
+          </div>
+        )}
+      </div>
+
+      {/* 文件选择 */}
+      <div className="card mb-6">
+        <div className="flex items-center justify-between mb-4">
+          <div className="text-sm font-semibold">选择账单文件</div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept=".xlsx,.xlsm,.csv,.XLSX,.CSV"
+            onChange={e => handleFiles(e.target.files)}
+            className="hidden"
+          />
+          <button className="btn-primary btn" onClick={() => fileInputRef.current?.click()}>
+            <Upload size={14} /> 选择文件
+          </button>
+        </div>
+
+        {/* 文件列表 */}
+        {files.length === 0 ? (
+          <div
+            className="empty border-2 border-dashed border-rule rounded-lg py-12 cursor-pointer hover:border-accent transition-colors"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload size={32} className="mx-auto mb-3 opacity-50" />
+            <div>点击选择文件，或拖拽到此处</div>
+            <div className="text-xs mt-2 opacity-70">支持 .xlsx / .xlsm / .csv，可多选</div>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {files.map((f, idx) => (
+              <div
+                key={idx}
+                className={`flex items-center gap-3 p-3 rounded-md border cursor-pointer transition-colors ${
+                  activeFileIdx === idx ? 'border-accent bg-bg3' : 'border-rule hover:border-blue/50'
+                }`}
+                onClick={() => switchFile(idx)}
+              >
+                <FileText size={18} className="text-muted" />
+                <div className="flex-1 min-w-0">
+                  <div className="truncate text-sm">{f.label}</div>
+                  <div className="text-xs flex items-center gap-2 mt-0.5">
+                    {f.status === 'parsing' && <span className="text-muted flex items-center gap-1"><Search size={12} className="animate-pulse" /> 解析中...</span>}
+                    {f.status === 'ready' && <><span className="text-accent">✓ {f.sourceLabel}</span><span className="text-muted">· {f.rows.length} 行</span></>}
+                    {f.status === 'error' && <span className="text-accent2 flex items-center gap-1"><AlertCircle size={12} /> {f.message}</span>}
+                    {f.status === 'pending' && <span className="text-muted">等待中</span>}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="p-1 rounded hover:bg-bg3 text-muted hover:text-accent2"
+                  onClick={e => { e.stopPropagation(); removeFile(idx) }}
+                ><X size={14} /></button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* 预览表格 */}
+      {preview.length > 0 && (
+        <div className="card mb-6">
+          <div className="flex items-center justify-between mb-3">
+            <div className="text-sm font-semibold">
+              预览「{activeFile?.label}」
+              <span className="ml-2 text-xs font-normal text-muted">
+                共 {preview.length} 行 · 重复 {preview.filter(p => p.duplicate).length} 行
+              </span>
+            </div>
+          </div>
+          <div className="max-h-[500px] overflow-auto rounded border border-rule">
+            <table>
+              <thead>
+                <tr>
+                  <th className="w-[120px]">时间</th>
+                  <th className="w-[80px]">方向</th>
+                  <th className="w-[90px] text-right">金额</th>
+                  <th>对方</th>
+                  <th>说明</th>
+                  <th className="w-[110px]">分类</th>
+                  <th className="w-[60px]">平台</th>
+                </tr>
+              </thead>
+              <tbody>
+                {preview.slice(0, 500).map((p, i) => (
+                  <tr key={i} className={p.duplicate ? 'opacity-50' : ''}>
+                    <td className="text-xs">{formatDateTime(p.row.occurred_at)}</td>
+                    <td className={directionColor(p.row.direction)}>{formatDirection(p.row.direction)}</td>
+                    <td className={`text-right font-mono ${directionColor(p.row.direction)}`}>{formatAmount(p.row.amount)}</td>
+                    <td className="truncate max-w-[160px]" title={p.row.counterparty}>{p.row.counterparty || '-'}</td>
+                    <td className="truncate max-w-[200px]" title={p.row.description}>{p.row.description || '-'}</td>
+                    <td className="text-xs">
+                      {p.row.subcategory ? `${p.row.category}/${p.row.subcategory}` : p.row.category}
+                      {p.duplicate && <span className="ml-1 text-xs text-muted">(重)</span>}
+                    </td>
+                    <td className="text-xs">{p.row.source}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {preview.length > 500 && (
+              <div className="text-center text-xs text-muted py-2">仅显示前 500 行</div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 底部操作 */}
+      <div className="flex items-center justify-between gap-4">
+        <div className="text-sm text-muted">
+          {lastResult && <span className="text-accent">{lastResult}</span>}
+        </div>
+        <div className="flex gap-2">
+          <button
+            className="btn"
+            onClick={() => { setFiles([]); setPreview([]); setLastResult(null) }}
+            disabled={!files.length}
+          >清空</button>
+          <button
+            className="btn-primary btn flex items-center gap-2"
+            disabled={!allReady || importing}
+            onClick={confirmImport}
+          >
+            <Check size={14} /> {importing ? '导入中...' : `确认导入 (${files.filter(f => f.status === 'ready').length})`}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,17 @@
+# Node
+node_modules/
+dist/
+.DS_Store
+*.log
+
+# sql.js 本地
+/public/sql-wasm*
+
+# Python
+__pycache__/
+*.pyc
+*.db
+
+# Env
+.env
+.env.local

@@ -1,0 +1,13 @@
+{
+  "tool_id": "flow",
+  "name": "账单分析",
+  "version": "0.2.2",
+  "factory": "entrypoints.http_server.main:create_app",
+  "mount_path": "/flow/",
+  "description": "导入支付宝/微信/京东等账单，自动分类并按月汇总。",
+  "icon": "💸",
+  "author": "yufeng",
+  "category": "财务记账",
+  "nav": false,
+  "role": "tool"
+}

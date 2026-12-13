@@ -1,0 +1,253 @@
+import { useEffect, useState, useCallback } from 'react'
+import { ChevronDown, ChevronRight, Filter, Trash2, ArrowUpDown, Search, RefreshCw } from 'lucide-react'
+import { useApp } from '@/store/app'
+import { listGroups, listEntriesByGroup, listOwners, listCategories, listSources, deleteEntries, type GroupItem } from '@/core/ledger'
+import type { LedgerEntry } from '@/core/types'
+import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
+
+interface ExpandedGroup { counterparty: string; rows: LedgerEntry[] }
+
+export default function LedgerPage() {
+  const { owners, setOwners, ownerFilter, setOwnerFilter } = useApp()
+  const [groups, setGroups] = useState<GroupItem[]>([])
+  const [total, setTotal] = useState(0)
+  const [expanded, setExpanded] = useState<ExpandedGroup[]>([])
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
+
+  // filters
+  const [direction, setDirection] = useState('')
+  const [category, setCategory] = useState('')
+  const [source, setSource] = useState('')
+  const [keyword, setKeyword] = useState('')
+  const [sortBy, setSortBy] = useState<'time' | 'amount'>('time')
+  const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc')
+  const [page, setPage] = useState(1)
+
+  // 动态选项
+  const [dynCategories, setDynCategories] = useState<string[]>([])
+  const [dynSources, setDynSources] = useState<string[]>([])
+
+  const pageSize = 50
+
+  const loadGroups = useCallback(async () => {
+    const f = { owner: ownerFilter, direction, category, source, keyword }
+    const { groups: g, total: t } = await listGroups(f, sortBy, sortDir, page, pageSize)
+    setGroups(g)
+    setTotal(t)
+    setExpanded([])
+  }, [ownerFilter, direction, category, source, keyword, sortBy, sortDir, page])
+
+  useEffect(() => { loadGroups() }, [loadGroups])
+
+  useEffect(() => {
+    listOwners().then(setOwners)
+    listCategories().then(setDynCategories)
+    listSources().then(setDynSources)
+  }, [])
+
+  const toggleGroup = async (g: GroupItem) => {
+    const idx = expanded.findIndex(e => e.counterparty === g.counterparty)
+    if (idx >= 0) {
+      setExpanded(expanded.filter((_, i) => i !== idx))
+      return
+    }
+    const rows = await listEntriesByGroup(g.counterparty, { owner: ownerFilter, direction, category, source, keyword })
+    setExpanded([...expanded, { counterparty: g.counterparty, rows }])
+  }
+
+  const toggleSelect = (id: number) => {
+    const next = new Set(selectedIds)
+    next.has(id) ? next.delete(id) : next.add(id)
+    setSelectedIds(next)
+  }
+  const toggleSelectAllVisible = () => {
+    const all = new Set<number>()
+    for (const e of expanded) for (const r of e.rows) all.add(r.id)
+    const allChecked = [...all].every(id => selectedIds.has(id))
+    setSelectedIds(allChecked ? new Set() : all)
+  }
+
+  const doDelete = async () => {
+    if (!selectedIds.size) return
+    if (!confirm(`确定删除选中的 ${selectedIds.size} 条记录？此操作不可恢复。`)) return
+    await deleteEntries([...selectedIds])
+    setSelectedIds(new Set())
+    await loadGroups()
+  }
+
+  const totalPages = Math.ceil(total / pageSize)
+
+  return (
+    <div className="p-6 max-w-7xl">
+      <div className="flex items-center justify-between mb-4">
+        <h1 className="text-2xl font-bold">📋 流水</h1>
+        <button className="btn" onClick={loadGroups} title="刷新">
+          <RefreshCw size={14} /> 刷新
+        </button>
+      </div>
+
+      {/* 筛选栏 */}
+      <div className="card mb-4">
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 items-end">
+          <div>
+            <label className="text-xs text-muted block mb-1">归属人</label>
+            <select value={ownerFilter} onChange={e => { setOwnerFilter(e.target.value); setPage(1) }} className="w-full">
+              <option value="">全部</option>
+              {owners.map(o => <option key={o} value={o}>{o}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-muted block mb-1">方向</label>
+            <select value={direction} onChange={e => { setDirection(e.target.value); setPage(1) }} className="w-full">
+              <option value="">全部</option>
+              <option value="expense">支出</option>
+              <option value="income">收入</option>
+              <option value="transfer">转账</option>
+              <option value="ignore">忽略</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-muted block mb-1">平台</label>
+            <select value={source} onChange={e => { setSource(e.target.value); setPage(1) }} className="w-full">
+              <option value="">全部</option>
+              {dynSources.map(s => <option key={s} value={s}>{s}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-muted block mb-1">一级分类</label>
+            <select value={category} onChange={e => { setCategory(e.target.value); setPage(1) }} className="w-full">
+              <option value="">全部</option>
+              {dynCategories.map(c => <option key={c} value={c}>{c}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-muted block mb-1">关键词</label>
+            <input
+              type="text"
+              value={keyword}
+              onChange={e => { setKeyword(e.target.value); setPage(1) }}
+              placeholder="对方/说明"
+              className="w-full"
+            />
+          </div>
+          <div className="flex gap-2">
+            <div className="flex-1">
+              <label className="text-xs text-muted block mb-1">排序</label>
+              <select value={`${sortBy}_${sortDir}`}
+                onChange={e => {
+                  const [b, d] = e.target.value.split('_') as ['time' | 'amount', 'desc' | 'asc']
+                  setSortBy(b); setSortDir(d); setPage(1)
+                }}
+                className="w-full">
+                <option value="time_desc">时间 新→旧</option>
+                <option value="time_asc">时间 旧→新</option>
+                <option value="amount_desc">金额 高→低</option>
+                <option value="amount_asc">金额 低→高</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 操作栏 */}
+      {(selectedIds.size > 0 || groups.length > 0) && (
+        <div className="flex items-center justify-between mb-3">
+          <div className="text-sm text-muted">
+            共 <strong className="text-ink">{total}</strong> 个对方 · 当前页 {groups.length} 个
+            {selectedIds.size > 0 && <span className="ml-3 text-accent">已选 {selectedIds.size} 条</span>}
+          </div>
+          <div className="flex gap-2">
+            {selectedIds.size > 0 && (
+              <button className="btn-danger btn flex items-center gap-2" onClick={doDelete}>
+                <Trash2 size={14} /> 删除选中
+              </button>
+            )}
+            <button className="btn" onClick={toggleSelectAllVisible} disabled={expanded.length === 0}>
+              全选展开行
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 空态 */}
+      {total === 0 && (
+        <div className="card empty">
+          <Filter size={32} className="mx-auto mb-3 opacity-50" />
+          <div>没有匹配的流水</div>
+        </div>
+      )}
+
+      {/* 对方分组表 */}
+      <div className="border border-rule rounded-md overflow-hidden">
+        <table>
+          <thead>
+            <tr>
+              <th className="w-[36px]"></th>
+              <th>对方账户</th>
+              <th className="w-[110px]">最后交易</th>
+              <th className="w-[80px]">平台</th>
+              <th className="w-[70px]">方向</th>
+              <th className="w-[100px] text-right">金额合计</th>
+              <th className="w-[100px]">分类</th>
+              <th className="w-[60px] text-right">笔数</th>
+            </tr>
+          </thead>
+          <tbody>
+            {groups.map(g => {
+              const expandedGroup = expanded.find(e => e.counterparty === g.counterparty)
+              return (
+                <>
+                  <tr
+                    key={g.counterparty}
+                    className="cursor-pointer hover:bg-bg3/60"
+                    onClick={() => toggleGroup(g)}
+                  >
+                    <td>
+                      {expandedGroup ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                    </td>
+                    <td className="font-medium">{g.counterparty || '(未知)'}</td>
+                    <td className="text-xs text-muted">{formatDateTime(g.last_time)}</td>
+                    <td className="text-xs">{g.source}</td>
+                    <td className={directionColor(g.direction)}>{formatDirection(g.direction)}</td>
+                    <td className={`text-right font-mono ${directionColor(g.direction)}`}>
+                      {formatAmount(g.total)}
+                    </td>
+                    <td className="text-xs">{g.category || '-'}</td>
+                    <td className="text-right font-mono text-sm">{g.count}</td>
+                  </tr>
+                  {expandedGroup && expandedGroup.rows.map(r => (
+                    <tr key={r.id} className="bg-bg3/30 text-xs">
+                      <td onClick={e => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.has(r.id)}
+                          onChange={() => toggleSelect(r.id)}
+                          onClick={e => e.stopPropagation()}
+                        />
+                      </td>
+                      <td className="pl-6 text-muted">{formatDateTime(r.occurred_at)}</td>
+                      <td colSpan={2} className="text-muted truncate max-w-[260px]" title={r.description}>{r.description || r.raw_category}</td>
+                      <td className={directionColor(r.direction)}>{formatDirection(r.direction)}</td>
+                      <td className={`text-right font-mono ${directionColor(r.direction)}`}>{formatAmount(r.amount)}</td>
+                      <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category}</td>
+                      <td></td>
+                    </tr>
+                  ))}
+                </>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* 分页 */}
+      {totalPages > 1 && (
+        <div className="flex items-center justify-center gap-2 mt-6">
+          <button className="btn" disabled={page === 1} onClick={() => setPage(p => p - 1)}>上一页</button>
+          <span className="text-sm text-muted">第 {page} / {totalPages} 页（每页 {pageSize} 个对方）</span>
+          <button className="btn" disabled={page === totalPages} onClick={() => setPage(p => p + 1)}>下一页</button>
+        </div>
+      )}
+    </div>
+  )
+}
