@@ -86,7 +86,7 @@ class LedgerEntry(Base):
     counterparty: Mapped[str] = mapped_column(String(200), default="")
     description: Mapped[str] = mapped_column(String(500), default="")
     raw_category: Mapped[str] = mapped_column(String(80), default="")
-    category: Mapped[str] = mapped_column(String(40), default="未分类", index=True)
+    category: Mapped[str] = mapped_column(String(40), default="其他", index=True)
     subcategory: Mapped[str] = mapped_column(String(40), default="")
     payment_method: Mapped[str] = mapped_column(String(80), default="")
     status: Mapped[str] = mapped_column(String(80), default="")

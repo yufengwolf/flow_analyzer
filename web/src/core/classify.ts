@@ -5,7 +5,7 @@
 import type { ParsedRow } from './parsers/detect'
 import { shouldIgnore } from './parsers/spec'
 import { loadSeeds } from './taxonomy'
-import { RESERVED_SECONDARY, UNCATEGORIZED } from './constants'
+import { FALLBACK_PRIMARY, RESERVED_SECONDARY, UNCATEGORIZED } from './constants'
 import { getDB } from './storage'
 import type { LedgerEntry } from './types'
 
@@ -80,7 +80,7 @@ function pickTaxonomy(
   channelDefault = '',
 ): { primary: string; secondary: string } {
   const valid = (primary: string, secondary: string) => {
-    if (!primary || !rules.categories.has(primary)) return { primary: UNCATEGORIZED, secondary: '' }
+    if (!primary || !rules.categories.has(primary)) return fallback(rules)
     return { primary, secondary: secondary || RESERVED_SECONDARY }
   }
 
@@ -99,6 +99,14 @@ function pickTaxonomy(
   // 兜底：平台原分类 / 渠道默认 → 一级，二级为「未分类」
   const primary = mappedPrimary || channelDefault
   if (primary) return valid(primary, RESERVED_SECONDARY)
+  return fallback(rules)
+}
+
+/** 未命中兜底：有「其他」一级就归到 其他/未分类，否则退回保留值「未分类」 */
+function fallback(rules: Rules): { primary: string; secondary: string } {
+  if (rules.categories.has(FALLBACK_PRIMARY)) {
+    return { primary: FALLBACK_PRIMARY, secondary: RESERVED_SECONDARY }
+  }
   return { primary: UNCATEGORIZED, secondary: '' }
 }
 

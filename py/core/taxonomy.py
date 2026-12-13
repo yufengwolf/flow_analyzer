@@ -12,6 +12,8 @@ SEED = Path(__file__).resolve().parent.parent.parent / "seeds"
 # 保留字：一级分类缺失时的兜底桶名；也是每个一级下隐式的二级桶名
 UNCATEGORIZED = "未分类"
 RESERVED_SECONDARY = UNCATEGORIZED
+# 未命中任何关键词时兜底的一级分类（存在时才会用）
+FALLBACK_PRIMARY = "其他"
 
 
 def _seed_path(name: str) -> Path:
@@ -148,10 +150,17 @@ def best_taxonomy_hit(hits: list[KeywordHit]) -> KeywordHit | None:
     return max(hits, key=lambda item: item.score())
 
 
+def _fallback(categories: set[str]) -> tuple[str, str]:
+    """未命中兜底：有「其他」一级就归到 其他/未分类，否则退回保留值「未分类」。"""
+    if FALLBACK_PRIMARY in categories:
+        return (FALLBACK_PRIMARY, RESERVED_SECONDARY)
+    return (UNCATEGORIZED, "")
+
+
 def _valid(primary: str, secondary: str, categories: set[str]) -> tuple[str, str]:
     """校验一级是否存在；二级缺省落到该一级的「未分类」桶。"""
     if not primary or primary not in categories:
-        return (UNCATEGORIZED, "")
+        return _fallback(categories)
     return (primary, secondary or RESERVED_SECONDARY)
 
 
@@ -170,4 +179,4 @@ def pick_taxonomy(
     primary = mapped_primary or channel_default
     if primary:
         return _valid(primary, RESERVED_SECONDARY, categories)
-    return (UNCATEGORIZED, "")
+    return _fallback(categories)
