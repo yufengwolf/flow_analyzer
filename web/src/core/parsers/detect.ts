@@ -20,7 +20,8 @@ export type { ParsedRow } from './spec'
 // ===== normalize —— 和 spec.ts 对齐（全角转半角 + 去不可见字符）=====
 export function normalize(v: any): string {
   if (v === null || v === undefined) return ''
-  let s = String(v).replace(/[\t*\ufeff]/g, '').trim()
+  // 保留 '*'：支付宝退款单号「原单号*退款后缀」靠它取主单号做对账
+  let s = String(v).replace(/[\t\ufeff]/g, '').trim()
   s = s.replace(/（/g, '(').replace(/）/g, ')')
   return s
 }

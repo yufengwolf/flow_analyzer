@@ -8,7 +8,7 @@ import crypto from 'crypto-js'
 export interface ParsedRow {
   occurred_at: string
   amount: number
-  direction: 'expense' | 'income' | 'transfer' | 'ignore'
+  direction: 'expense' | 'income' | 'transfer' | 'ignore' | 'refund'
   source: string
   counterparty: string
   description: string
@@ -86,7 +86,8 @@ export const PLATFORMS: PlatformSpec[] = [
 // 全角转半角 + 去不可见字符 —— 让列名匹配更鲁棒
 function normalize(v: any): string {
   if (v === null || v === undefined) return ''
-  let s = String(v).replace(/[\t*\ufeff]/g, '').trim()
+  // 注意：不能删 '*' —— 支付宝退款单号是「原单号*退款后缀」，删掉后无法配对原订单。
+  let s = String(v).replace(/[\t\ufeff]/g, '').trim()
   // 全角括号 → 半角
   s = s.replace(/（/g, '(').replace(/）/g, ')')
   return s
@@ -151,6 +152,17 @@ export function shouldIgnore(status: string, direction: string, amount: number):
   return /交易关闭|对方已退还|已全额退款|已关闭/.test(status)
 }
 
+/**
+ * 退款行识别：只看交易状态，金额必须 > 0。
+ * - 支付宝「退款成功」才是真实发生的退款；「交易分类=退款」但状态「交易成功」的是理财买入退款，不算
+ * - 说明以「退款-」开头只是支付宝的展示格式，不能作为判据
+ * - 微信退款走「已退款¥X」状态，同样由状态识别
+ */
+export function isRefundRow(status: string, _description: string, _rawCategory: string, amount: number): boolean {
+  if (amount <= 0) return false
+  return /退款成功|已退款|退款退/.test(status)
+}
+
 // ===== 核心 =====
 
 // 宽松匹配：每个 required 关键词都能在某列里找到（includes 子串）
@@ -199,7 +211,12 @@ export function parseRows(spec: PlatformSpec, columns: string[], rows: string[][
     const refundAdj = parseAmount(getField(mapped, spec.fields.amount), status) // amount 再用 status 里的退款修正
     const rawDir = getField(mapped, spec.fields.rawDir)
     const direction = mapDirection(rawDir)
-    const finalDir = shouldIgnore(status, direction, refundAdj) ? 'ignore' : direction
+    const description = getField(mapped, spec.fields.description)
+    const rawCategory = getField(mapped, spec.fields.rawCategory)
+    const refund = isRefundRow(status, description, rawCategory, refundAdj)
+    // 退款行保留为独立 refund 方向，不再被 shouldIgnore 丢弃
+    const finalDir = refund ? 'refund'
+      : (shouldIgnore(status, direction, refundAdj) ? 'ignore' : direction)
     const orderId = getField(mapped, spec.fields.orderId)
 
     const source = spec.key
@@ -215,8 +232,8 @@ export function parseRows(spec: PlatformSpec, columns: string[], rows: string[][
       direction: finalDir,
       source,
       counterparty: getField(mapped, spec.fields.counterparty),
-      description: getField(mapped, spec.fields.description),
-      raw_category: getField(mapped, spec.fields.rawCategory),
+      description,
+      raw_category: rawCategory,
       category: '',
       subcategory: '',
       payment_method: getField(mapped, spec.fields.paymentMethod),

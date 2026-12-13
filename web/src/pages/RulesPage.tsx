@@ -10,7 +10,10 @@ import {
   addSubcategory, renameSubcategory, deleteSubcategory,
   type CategoryRow, type SubcategoryRow,
 } from '@/core/categories'
-import { reclassifyAll, type ReclassifyResult } from '@/core/classify'
+import {
+  reclassifyAll, type ReclassifyResult,
+  isWeakKeyword, stripWeakKeyword, WEAK_PREFIX,
+} from '@/core/classify'
 import { RESERVED_SECONDARY } from '@/core/constants'
 import { formatDateTime, formatDirection, directionColor } from '@/utils/format'
 
@@ -22,6 +25,7 @@ export default function RulesPage() {
   const [selectedPrimary, setSelectedPrimary] = useState<string | null>(null)
   const [selectedSecondary, setSelectedSecondary] = useState<string>(RESERVED_SECONDARY)
   const [newKeyword, setNewKeyword] = useState('')
+  const [newKeywordWeak, setNewKeywordWeak] = useState(false)
   const [newFamily, setNewFamily] = useState('')
   const [applying, setApplying] = useState(false)
   const [result, setResult] = useState<ReclassifyResult | null>(null)
@@ -59,15 +63,18 @@ export default function RulesPage() {
   )
   const systemCount = selectedKeywords.filter(k => k.origin === 'system').length
   const userCount = selectedKeywords.filter(k => k.origin === 'user').length
+  const weakCount = selectedKeywords.filter(k => isWeakKeyword(k.word)).length
 
   // ===== 关键词 =====
   const doAddKeyword = async () => {
-    if (!newKeyword.trim() || !selectedPath) return
-    if (selectedKeywords.some(k => k.word === newKeyword.trim())) {
+    const clean = stripWeakKeyword(newKeyword)
+    if (!clean || !selectedPath) return
+    const stored = newKeywordWeak ? `${WEAK_PREFIX}${clean}` : clean
+    if (selectedKeywords.some(k => k.word === stored)) {
       alert('该关键词已存在')
       return
     }
-    await addKeyword(selectedPath, newKeyword.trim())
+    await addKeyword(selectedPath, stored)
     setNewKeyword('')
     await refresh()
   }
@@ -339,14 +346,18 @@ export default function RulesPage() {
       {/* 关键词 */}
       {selectedPath && (
         <div className="card mb-6">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex items-start justify-between gap-4 mb-4">
             <div>
               <div className="font-semibold">{selectedPath}</div>
               <div className="text-xs text-muted mt-0.5">
-                共 {selectedKeywords.length} 个关键词（系统 {systemCount} · 自定义 {userCount}）
+                共 {selectedKeywords.length} 个关键词（系统 {systemCount} · 自定义 {userCount}
+                {weakCount > 0 && ` · 兜底 ${weakCount}`}）
+              </div>
+              <div className="text-xs text-muted mt-1">
+                「仅作兜底」的词只有具体关键词都没命中时才生效，适合放「转账」这类宽泛词。
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <input
                 type="text"
                 value={newKeyword}
@@ -355,7 +366,15 @@ export default function RulesPage() {
                 placeholder="添加关键词"
                 className="w-[160px]"
               />
-              <button className="btn-primary btn" onClick={doAddKeyword} disabled={!newKeyword.trim()}>
+              <label className="flex items-center gap-1 text-xs text-muted whitespace-nowrap cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newKeywordWeak}
+                  onChange={e => setNewKeywordWeak(e.target.checked)}
+                />
+                仅作兜底
+              </label>
+              <button className="btn-primary btn" onClick={doAddKeyword} disabled={!stripWeakKeyword(newKeyword)}>
                 <Plus size={14} /> 添加
               </button>
             </div>
@@ -368,12 +387,18 @@ export default function RulesPage() {
               <div
                 key={k.id}
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs border ${
-                  k.origin === 'system'
-                    ? 'bg-bg3 border-rule text-muted'
-                    : 'bg-bg3 border-blue/40 text-blue'
+                  isWeakKeyword(k.word)
+                    ? 'bg-bg3 border-amber/40 text-amber'
+                    : k.origin === 'system'
+                      ? 'bg-bg3 border-rule text-muted'
+                      : 'bg-bg3 border-blue/40 text-blue'
                 }`}
+                title={isWeakKeyword(k.word) ? '兜底词：仅当没有具体关键词命中时生效' : undefined}
               >
-                <span>{k.word}</span>
+                <span>{stripWeakKeyword(k.word)}</span>
+                {isWeakKeyword(k.word) && (
+                  <span className="text-[10px] px-1 rounded bg-amber/15">兜底</span>
+                )}
                 <button
                   className="ml-1 text-muted hover:text-accent2 p-0.5 rounded"
                   onClick={() => doDeleteKeyword(k.id, k.origin)}

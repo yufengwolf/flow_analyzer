@@ -7,6 +7,30 @@ import { formatAmount, formatDateTime, formatDirection, directionColor } from '@
 
 interface ExpandedGroup { counterparty: string; rows: LedgerEntry[] }
 
+// 退款对账留下的修改标记：净额化的原支出有 note，退款行有 action
+interface ModifyMark { kind: 'net' | 'refund'; text: string; full: string }
+function getModifyMark(r: LedgerEntry): ModifyMark | null {
+  let meta: any = null
+  try { meta = JSON.parse(r.raw_json || '{}')?.__refund_applied } catch { /* 坏数据忽略 */ }
+  if (!meta || typeof meta !== 'object') return null
+
+  if (typeof meta.note === 'string' && meta.note) {
+    const full = meta.note
+    const text = full.replace(/（最近[^）]*）/, '').replace(/【|】/g, '').replace(/累计已退/g, '退')
+    return { kind: 'net', text, full }
+  }
+  if (meta.action) {
+    const labels: Record<string, string> = {
+      net: '已冲减原支出',
+      ignore: '无效原单 · 已忽略',
+      unmatched: '未找到原单 · 独立退款',
+    }
+    const text = labels[meta.action] || '退款已处理'
+    return { kind: 'refund', text, full: text }
+  }
+  return null
+}
+
 export default function LedgerPage() {
   const { owners, setOwners, ownerFilter, setOwnerFilter } = useApp()
   const [groups, setGroups] = useState<GroupItem[]>([])
@@ -103,6 +127,7 @@ export default function LedgerPage() {
               <option value="expense">支出</option>
               <option value="income">收入</option>
               <option value="transfer">转账</option>
+              <option value="refund">退款</option>
               <option value="ignore">忽略</option>
             </select>
           </div>
@@ -190,6 +215,7 @@ export default function LedgerPage() {
               <th className="w-[96px] text-right">支出</th>
               <th className="w-[86px] text-right">转账</th>
               <th className="w-[100px]">分类</th>
+              <th className="w-[210px]">备注</th>
               <th className="w-[60px] text-right">笔数</th>
             </tr>
           </thead>
@@ -219,6 +245,11 @@ export default function LedgerPage() {
                       {g.transfer > 0 ? formatAmount(g.transfer) : '-'}
                     </td>
                     <td className="text-xs">{g.category || '-'}</td>
+                    <td className="text-xs">
+                      {g.modified > 0
+                        ? <span className="text-accent2" title="退款对账修改过的笔数">已改 {g.modified}</span>
+                        : <span className="text-muted">-</span>}
+                    </td>
                     <td className="text-right font-mono text-sm">{g.count}</td>
                   </tr>
                   {expandedGroup && expandedGroup.rows.map(r => (
@@ -237,6 +268,12 @@ export default function LedgerPage() {
                       <td className={`text-right font-mono ${directionColor(r.direction)}`}>{formatAmount(r.amount)}</td>
                       <td></td>
                       <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category}</td>
+                      {(() => {
+                        const mark = getModifyMark(r)
+                        return mark
+                          ? <td className={`text-xs truncate max-w-[210px] ${mark.kind === 'net' ? 'text-accent2' : 'text-muted'}`} title={mark.full}>{mark.text}</td>
+                          : <td></td>
+                      })()}
                       <td></td>
                     </tr>
                   ))}

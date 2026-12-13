@@ -51,8 +51,11 @@ function buildForRows(rows: LedgerEntry[], grain: ReportGrain): OwnerReport {
   let total = new Decimal('0')
 
   for (const r of rows) {
-    if (r.direction !== 'expense' && r.direction !== 'income') continue
-    const amt = new Decimal(r.amount)
+    if (r.direction !== 'expense' && r.direction !== 'income' && r.direction !== 'refund') continue
+    // 退款以负数计入，冲减支出；绝不作为 income（收入不虚高）
+    const amt = r.direction === 'refund'
+      ? new Decimal(r.amount).negated()
+      : new Decimal(r.amount)
     total = total.plus(amt)
     periods.set(bucket(r.occurred_at, grain), (periods.get(bucket(r.occurred_at, grain)) ?? new Decimal('0')).plus(amt))
     const primary = r.category || UNCATEGORIZED
@@ -82,7 +85,7 @@ function buildForRows(rows: LedgerEntry[], grain: ReportGrain): OwnerReport {
   return {
     owner: '(未指定)',
     total: total.toFixed(2),
-    count: rows.length,
+    count: rows.filter(r => r.direction !== 'refund').length,
     periods: periodItems,
     categories: catItems,
     category_tree: tree,
@@ -95,7 +98,10 @@ export function buildReport(
   opts: { grain: ReportGrain; kind: ReportKind; owner?: string; start?: string; end?: string } = { grain: 'month', kind: 'expense' },
 ): Report {
   const { grain = 'month', kind = 'expense', owner = '', start, end } = opts
-  let filtered = rows.filter(r => r.direction === kind)
+  // 支出报表要带上独立退款行做净额扣减；收入报表绝不带退款
+  let filtered = kind === 'expense'
+    ? rows.filter(r => r.direction === 'expense' || r.direction === 'refund')
+    : rows.filter(r => r.direction === kind)
   if (owner) filtered = filtered.filter(r => r.owner === owner)
   if (start) filtered = filtered.filter(r => r.occurred_at >= start)
   if (end) filtered = filtered.filter(r => r.occurred_at <= end)

@@ -11,7 +11,7 @@ interface SqlJsStatic {
   Database: new (data?: Uint8Array) => any
 }
 
-interface FlowDB {
+export interface FlowDB {
   db: any
   exec(sql: string, params?: any[]): any[]
   run(sql: string, params?: any[]): void

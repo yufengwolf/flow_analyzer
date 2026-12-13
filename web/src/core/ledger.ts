@@ -25,6 +25,7 @@ export interface GroupItem {
   raw_category: string
   owner: string
   count: number
+  modified: number                 // 被退款对账改过的笔数（净额化 / 退款行处理）
 }
 
 function applyFilter(sql: string, params: any[], f?: ListFilter): string {
@@ -81,7 +82,8 @@ export async function listGroups(f?: ListFilter, sortBy: 'time' | 'amount' = 'ti
             MAX(category) as category,
             MAX(raw_category) as raw_category,
             MAX(owner) as owner,
-            COUNT(*) as count
+            COUNT(*) as count,
+            SUM(CASE WHEN instr(raw_json, '__refund_applied') > 0 THEN 1 ELSE 0 END) as modified
        FROM ledger_entries
        WHERE ${baseWhere}
        GROUP BY counterparty

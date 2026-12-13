@@ -3,7 +3,7 @@
 // 分类唯一来源：数据库里的关键词 + seeds/keywords.json（平台原分类已并入关键词）
 
 import type { ParsedRow } from './parsers/detect'
-import { shouldIgnore } from './parsers/spec'
+import { shouldIgnore, isRefundRow } from './parsers/spec'
 import { loadSeeds } from './taxonomy'
 import { FALLBACK_PRIMARY, RESERVED_SECONDARY, UNCATEGORIZED } from './constants'
 import { getDB } from './storage'
@@ -11,8 +11,28 @@ import type { LedgerEntry } from './types'
 
 export interface RuleKeyword {
   path: string                    // "一级/二级" 或 "其他"
-  word: string
+  word: string                    // 已去掉 ~ 前缀的干净词
   origin: 'system' | 'user'
+  weak: boolean                   // ~ 前缀：只在强关键词全都没命中时启用
+  primarySort: number             // 一级分类 sort：同分时按它裁决
+  secondarySort: number           // 二级分类 sort
+  keywordSort: number             // 关键词在分类内的 sort
+  id: number                      // 最终兜底：先播种的优先
+}
+
+function splitPath(path: string): [string, string] {
+  const i = path.indexOf('/')
+  return i >= 0 ? [path.slice(0, i), path.slice(i + 1)] : [path, RESERVED_SECONDARY]
+}
+
+// 弱兜底词前缀：写在 seeds/keywords.json 里，如 "~转账"
+export const WEAK_PREFIX = '~'
+export function isWeakKeyword(word: string): boolean {
+  return word.startsWith(WEAK_PREFIX)
+}
+export function stripWeakKeyword(word: string): string {
+  const trimmed = word.trim()
+  return isWeakKeyword(trimmed) ? trimmed.slice(WEAK_PREFIX.length) : trimmed
 }
 
 export interface Rules {
@@ -37,23 +57,41 @@ export async function loadRules(): Promise<Rules> {
   const seeds = await loadSeeds()
   const db = await getDB()
   const kw = db.exec(
-    `SELECT category, word, origin FROM category_keywords
+    `SELECT category, word, origin, sort, id FROM category_keywords
       WHERE COALESCE(origin, 'system') != 'hidden'
       ORDER BY category, sort, id`,
-  ) as { category: string; word: string; origin: string }[]
+  ) as { category: string; word: string; origin: string; sort: number; id: number }[]
   const fam = db.exec('SELECT name FROM family_accounts') as { name: string }[]
-  const cats = db.exec('SELECT name FROM categories') as { name: string }[]
+  const catRows = db.exec('SELECT name, sort FROM categories ORDER BY sort, id') as {
+    name: string; sort: number
+  }[]
+  const subRows = db.exec('SELECT primary_name, name, sort FROM subcategories') as {
+    primary_name: string; name: string; sort: number
+  }[]
+  const catSort = new Map(catRows.map(r => [r.name, Number(r.sort) || 0]))
+  const subSort = new Map(
+    subRows.map(r => [`${r.primary_name}/${r.name}`, Number(r.sort) || 0]),
+  )
   return {
     keywords: kw
-      .filter(r => r.word)
-      .map(r => ({
-        path: r.category || UNCATEGORIZED,
-        word: r.word,
-        origin: r.origin === 'user' ? 'user' : 'system',
-      })),
+      .filter(r => stripWeakKeyword(r.word))
+      .map(r => {
+        const path = r.category || UNCATEGORIZED
+        const [primary, secondary] = splitPath(path)
+        return {
+          path,
+          word: stripWeakKeyword(r.word),
+          origin: r.origin === 'user' ? 'user' : 'system',
+          weak: isWeakKeyword(r.word.trim()),
+          primarySort: catSort.get(primary) ?? Number.MAX_SAFE_INTEGER,
+          secondarySort: subSort.get(`${primary}/${secondary}`) ?? 0,
+          keywordSort: Number(r.sort) || 0,
+          id: Number(r.id) || 0,
+        }
+      }),
     family: new Set(fam.map(r => r.name).filter(Boolean)),
     channels: seeds.channels,
-    categories: new Set(cats.map(r => r.name)),
+    categories: new Set(catRows.map(r => r.name)),
   }
 }
 
@@ -62,6 +100,10 @@ interface KeywordHit {
   word: string
   origin: 'system' | 'user'
   length: number
+  primarySort: number
+  secondarySort: number
+  keywordSort: number
+  id: number
 }
 
 // Python: KeywordHit.score → (length + bonus, length)
@@ -70,7 +112,47 @@ function score(h: KeywordHit): number {
   return (h.length + bonus) * 10000 + h.length
 }
 
-/** 最长匹配决定 (一级, 二级)，二级缺省落到该一级的「未分类」桶 */
+/** 同分时用用户维护的分类顺序裁决，而不是数据库里一级名称的字符串顺序 */
+function betterHit(a: KeywordHit, b: KeywordHit | null): KeywordHit {
+  if (!b) return a
+  const sa = score(a)
+  const sb = score(b)
+  if (sa !== sb) return sa > sb ? a : b
+  if (a.primarySort !== b.primarySort) return a.primarySort < b.primarySort ? a : b
+  if (a.secondarySort !== b.secondarySort) return a.secondarySort < b.secondarySort ? a : b
+  if (a.keywordSort !== b.keywordSort) return a.keywordSort < b.keywordSort ? a : b
+  return a.id < b.id ? a : b
+}
+
+/** 在指定层级里找最长命中词；weak=false 强关键词，weak=true 兜底词 */
+function findBestHit(text: string, rules: Rules, weak: boolean): KeywordHit | null {
+  let best: KeywordHit | null = null
+  for (const k of rules.keywords) {
+    if (k.weak !== weak) continue
+    if (!k.word || rules.channels.has(k.word)) continue
+    if (!text.includes(k.word)) continue
+    const hit: KeywordHit = {
+      path: k.path,
+      word: k.word,
+      origin: k.origin,
+      length: k.word.length,
+      primarySort: k.primarySort,
+      secondarySort: k.secondarySort,
+      keywordSort: k.keywordSort,
+      id: k.id,
+    }
+    best = betterHit(hit, best)
+  }
+  return best
+}
+
+/**
+ * 分层匹配：
+ * ① 强关键词（具体词）先扫，命中即定分类；
+ * ② 强关键词全空才扫 ~ 弱兜底词；
+ * ③ 都没有才落到「其他」。
+ * 二级缺省落到该一级的「未分类」桶。
+ */
 function pickTaxonomy(
   text: string,
   rules: Rules,
@@ -80,13 +162,7 @@ function pickTaxonomy(
     return { primary, secondary: secondary || RESERVED_SECONDARY }
   }
 
-  let best: KeywordHit | null = null
-  for (const k of rules.keywords) {
-    if (!k.word || rules.channels.has(k.word)) continue
-    if (!text.includes(k.word)) continue
-    const hit: KeywordHit = { path: k.path, word: k.word, origin: k.origin, length: k.word.length }
-    if (!best || score(hit) > score(best)) best = hit
-  }
+  const best = findBestHit(text, rules, false) ?? findBestHit(text, rules, true)
   if (best) {
     const idx = best.path.indexOf('/')
     if (idx >= 0) return valid(best.path.slice(0, idx), best.path.slice(idx + 1))
@@ -122,7 +198,13 @@ export function classifyRow(row: ParsedRow, rules: Rules): ParsedRow {
 
   // 3. 关键词扫描（文本含平台原分类，平台词已并入关键词表）
   const text = `${row.counterparty}_${row.description}_${row.raw_category}`
-  const { primary, secondary } = pickTaxonomy(text, rules)
+  let { primary, secondary } = pickTaxonomy(text, rules)
+
+  // 退款是支出的冲减，绝不是收入：避免「买入退款」被命中收入类后，
+  // 报表按负数计入支出报表时在该分类下产生大额负数（如 -26172）。
+  if (row.direction === 'refund' && primary === '收入所得') {
+    ;({ primary, secondary } = fallback(rules))
+  }
 
   row.category = primary
   row.subcategory = secondary
@@ -170,6 +252,24 @@ export interface ReclassifyResult {
 
 /** 从原始列重建方向 —— 等价 Python _parsed_from_entry */
 function rebuildDirection(entry: LedgerEntry, raw: Record<string, unknown>): ParsedRow['direction'] {
+  // 退款对账标记优先：
+  //   - 被净额化的支出（meta 带 refundId）→ 保持 expense，状态虽是「交易关闭」但金额已改净额
+  //   - 已冲减的退款行（meta 带 targetId）→ ignore
+  //   - 独立退款行（applied=false）→ refund
+  const refundMeta = (raw as any).__refund_applied as
+    { applied?: boolean; refundId?: number; targetId?: number } | undefined
+  if (refundMeta && typeof refundMeta === 'object') {
+    if (typeof refundMeta.refundId === 'number') return 'expense'
+    if (refundMeta.applied === true) return 'ignore'
+    if (refundMeta.applied === false) return 'refund'
+  }
+
+  const status = String(raw['交易状态'] ?? raw['当前状态'] ?? entry.status ?? '')
+  const description = String(raw['商品说明'] ?? entry.description ?? '')
+  const rawCategory = String(raw['交易分类'] ?? entry.raw_category ?? '')
+  // 退款行（含历史老数据）：直接判为 refund，不被 shouldIgnore 吞掉
+  if (isRefundRow(status, description, rawCategory, Number(entry.amount) || 0)) return 'refund'
+
   const rawDir = String(raw['收/支'] ?? '')
   let direction: string
   if (rawDir === '支出') direction = 'expense'
@@ -183,7 +283,6 @@ function rebuildDirection(entry: LedgerEntry, raw: Record<string, unknown>): Par
       ? 'expense'
       : (entry.direction || 'expense')
   }
-  const status = String(raw['交易状态'] ?? raw['当前状态'] ?? entry.status ?? '')
   if (shouldIgnore(status, direction, Number(entry.amount) || 0)) return 'ignore'
   return direction as ParsedRow['direction']
 }

@@ -19,6 +19,7 @@ export function formatDirection(d: string): string {
     case 'expense': return '支出'
     case 'income': return '收入'
     case 'transfer': return '转账'
+    case 'refund': return '退款'
     case 'ignore': return '忽略'
     default: return d
   }
@@ -29,6 +30,7 @@ export function directionColor(d: string): string {
     case 'expense': return 'text-accent2'
     case 'income': return 'text-accent'
     case 'transfer': return 'text-blue'
+    case 'refund': return 'text-accent'
     case 'ignore': return 'text-muted'
     default: return 'text-ink'
   }

@@ -4,7 +4,7 @@ export interface LedgerEntry {
   id: number
   occurred_at: string          // ISO "YYYY-MM-DD HH:MM:SS"
   amount: number
-  direction: 'expense' | 'income' | 'transfer' | 'ignore'
+  direction: 'expense' | 'income' | 'transfer' | 'ignore' | 'refund'
   source: string
   counterparty: string
   description: string

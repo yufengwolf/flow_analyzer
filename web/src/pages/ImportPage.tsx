@@ -4,6 +4,7 @@ import { useApp } from '@/store/app'
 import { getDB } from '@/core/storage'
 import { detectAndParse } from '@/core/parsers/detect'
 import { classifyRows } from '@/core/classify'
+import { reconcileRefunds } from '@/core/refunds'
 import type { ParsedRow } from '@/core/parsers/detect'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 
@@ -133,11 +134,24 @@ export default function ImportPage() {
     }
     await db.save()
 
+    // 退款对账：严格只处理「退款成功」且金额 > 0 的行（幂等）
+    let refundMsg = ''
+    try {
+      const rr = await reconcileRefunds()
+      if (rr.paired || rr.ignored || rr.unmatched) {
+        refundMsg = ` · 退款对账 ${rr.paired} 笔已冲减支出 ¥${rr.totalDeducted.toFixed(2)}`
+        if (rr.ignored) refundMsg += `，${rr.ignored} 笔无效原单忽略`
+        if (rr.unmatched) refundMsg += `，${rr.unmatched} 笔独立退款`
+      }
+    } catch (e) {
+      refundMsg = ' · 退款对账失败（流水已导入，可在设置里重试）'
+    }
+
     // 刷新 owners
     const ownersNow = db.exec("SELECT DISTINCT owner FROM ledger_entries WHERE owner IS NOT NULL AND owner != '' ORDER BY owner")
     setOwners(ownersNow.map(r => r.owner as string))
 
-    setLastResult(`✅ 导入完成：新增 ${totalInserted} 条，重复跳过 ${totalSkipped} 条`)
+    setLastResult(`✅ 导入完成：新增 ${totalInserted} 条，重复跳过 ${totalSkipped} 条${refundMsg}`)
     setFiles([])
     setPreview([])
     setImporting(false)
