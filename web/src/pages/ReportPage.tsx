@@ -203,7 +203,7 @@ export default function ReportPage() {
         <div className="card">
           <div className="font-semibold mb-3">分类明细（含二级）</div>
           {report.category_tree.length ? (
-            <CategoryTreeTable tree={report.category_tree} />
+            <CategoryTreeTable tree={report.category_tree} total={total} />
           ) : <div className="empty py-16 text-sm text-muted">暂无数据</div>}
         </div>
       </div>
@@ -238,8 +238,10 @@ function OwnerBarChart({ owners, kind, palette }: { owners: OwnerReport[]; kind:
   return <ReactEChartsCore option={option} style={{ height: 220 }} echarts={echarts} />
 }
 
-function CategoryTreeTable({ tree }: { tree: Report['category_tree'] }) {
+function CategoryTreeTable({ tree, total }: { tree: Report['category_tree']; total: number }) {
   const [opened, setOpened] = useState<Record<string, boolean>>({})
+  // 一级占比 = 本类金额 / 报表总额；二级占比 = 本二级金额 / 所属一级金额
+  const pct = (part: number, whole: number) => whole > 0 ? `${((part / whole) * 100).toFixed(1)}%` : '-'
   return (
     <div className="max-h-[260px] overflow-auto">
       <table>
@@ -254,20 +256,23 @@ function CategoryTreeTable({ tree }: { tree: Report['category_tree'] }) {
         <tbody>
           {tree.map(c => {
             const isOpen = opened[c.key]
+            const cAmt = parseFloat(c.amount)
             return (
               <>
                 <tr key={c.key} className="cursor-pointer hover:bg-bg3/60" onClick={() => setOpened({ ...opened, [c.key]: !isOpen })}>
                   <td>{c.children.length ? (isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />) : null}</td>
                   <td className="font-medium">{c.key}</td>
                   <td className="text-right font-mono">{formatAmount(c.amount)}</td>
-                  <td className="text-right text-muted text-xs">{((parseFloat(c.amount) / parseFloat(c.amount || '1')) * 100).toFixed(0)}%</td>
+                  <td className="text-right text-muted text-xs">{pct(cAmt, total)}</td>
                 </tr>
                 {isOpen && c.children.map(s => (
                   <tr key={s.key} className="text-xs bg-bg3/20">
                     <td></td>
                     <td className="pl-6 text-muted">{s.key}</td>
                     <td className="text-right font-mono">{formatAmount(s.amount)}</td>
-                    <td></td>
+                    <td className="text-right text-muted text-xs" title={`占 ${c.key} ${pct(parseFloat(s.amount), cAmt)}`}>
+                      {pct(parseFloat(s.amount), total)}
+                    </td>
                   </tr>
                 ))}
               </>

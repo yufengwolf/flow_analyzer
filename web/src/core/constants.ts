@@ -3,4 +3,5 @@
 export const UNCATEGORIZED = '未分类'
 export const RESERVED_SECONDARY = '未分类'
 // 未命中任何关键词时兜底的一级分类（存在时才会用）
-export const FALLBACK_PRIMARY = '其他'
+// 用户定案：先按关键词匹配具体分类，匹配不上一律归「日常购物」，不再落「其他」
+export const FALLBACK_PRIMARY = '日常购物'

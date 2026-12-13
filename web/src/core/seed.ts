@@ -87,6 +87,26 @@ export async function ensureSeeded(): Promise<void> {
     }
   }
 
+  // 3.5 增补迁移：seeds 新增的系统词补进已有库（只插缺失词，不覆盖用户词/排序）
+  //     用版本号控制，保证每次 seeds 加词只跑一次、且老库无需手动重建就能生效
+  const SYNC_VERSION = '20261213-jd-categories'
+  if (meta('seed_words_sync') !== SYNC_VERSION) {
+    let sort = (db.exec('SELECT COALESCE(MAX(sort),0) s FROM category_keywords')[0] as any)?.s || 0
+    for (const [primary, value] of Object.entries(seeds.keywords)) {
+      const secondaries = Array.isArray(value) ? { [RESERVED_SECONDARY]: value } : value
+      for (const [secondary, words] of Object.entries(secondaries)) {
+        const sub = secondary || RESERVED_SECONDARY
+        for (const w of words) {
+          const exists = db.exec('SELECT 1 FROM category_keywords WHERE category = ? AND word = ?', [`${primary}/${sub}`, w])
+          if (!exists.length) {
+            db.run('INSERT INTO category_keywords(category, word, origin, sort) VALUES (?, ?, ?, ?)', [`${primary}/${sub}`, w, 'system', ++sort])
+          }
+        }
+      }
+    }
+    setMeta('seed_words_sync', SYNC_VERSION)
+  }
+
   // 4. 用户自建关键词里的二级路径同步进 subcategories 表（幂等）
   db.run(
     `INSERT OR IGNORE INTO subcategories(primary_name, name, sort, origin)

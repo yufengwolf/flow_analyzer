@@ -114,15 +114,19 @@ export function mapDirection(raw: string): ParsedRow['direction'] {
 function parseAmount(raw: string, status: string): number {
   let text = normalize(raw).replace(/[¥￥, ]/g, '')
   if (!text) return 0
-  // 主金额
-  const m = text.match(/(-?\d+(?:\.\d+)?)(?:\s*\(已退款\s*(\d+(?:\.\d+)?)\))?/)
+  // 主金额 + 金额字段自带的退款后缀：
+  //   京东「343.60(已退款166.18)」→ 净额 177.42
+  //   京东「7499.00(已全额退款)」 → 净额 0（此前不认这个写法，导致全额退款行虚增）
+  const m = text.match(/(-?\d+(?:\.\d+)?)(?:\s*\((已全额退款|已退款\s*\d+(?:\.\d+)?)\))?/)
   if (!m) {
     // 简化：直接 parseFloat
     const n = parseFloat(text)
     return Number.isFinite(n) ? n : 0
   }
   let amt = parseFloat(m[1])
-  if (m[2]) amt -= parseFloat(m[2])
+  if (m[2]) {
+    amt = /已全额退款/.test(m[2]) ? 0 : amt - parseFloat(m[2].replace(/已退款\s*/, ''))
+  }
   // status 里的退款
   const refundM = status.match(/(?:已退款|退款)[^\d]*(\d+(?:\.\d+)?)/)
   if (refundM) {
@@ -153,14 +157,15 @@ export function shouldIgnore(status: string, direction: string, amount: number):
 }
 
 /**
- * 退款行识别：只看交易状态，金额必须 > 0。
- * - 支付宝「退款成功」才是真实发生的退款；「交易分类=退款」但状态「交易成功」的是理财买入退款，不算
- * - 说明以「退款-」开头只是支付宝的展示格式，不能作为判据
- * - 微信退款走「已退款¥X」状态，同样由状态识别
+ * 独立退款行识别：状态必须是「退款成功」（支付宝/京东的独立退款流水），金额 > 0。
+ * - 支付宝「交易分类=退款」但状态「交易成功」的是理财买入退款，不算；「退款-」前缀只是展示格式
+ * - 微信「已退款¥X」不是独立退款行：它附在原支出行上（金额已由 parseAmount 净额化），
+ *   或附在「收入」退款入账行上（金额会被扣成 0 → ignore）。若把它当 refund 会二次扣减。
+ *   所以微信的「已退款」一律不进 refund 池。
  */
 export function isRefundRow(status: string, _description: string, _rawCategory: string, amount: number): boolean {
   if (amount <= 0) return false
-  return /退款成功|已退款|退款退/.test(status)
+  return /退款成功|退款退/.test(status)
 }
 
 // ===== 核心 =====

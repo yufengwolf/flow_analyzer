@@ -178,6 +178,25 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       continue
     }
 
+    // 京东退款：金额字段已自带净额化（「343.60(已退款166.18)」→净额，「已全额退款」→0），
+    // 独立「退款成功」行只是流水记录，若再扣减会重复。按定案：快照行与独立退款都忽略。
+    if (r.source === 'jd') {
+      setRefundMeta(db, r, {
+        applied: true, action: 'ignore', refundAmount: amt,
+        reason: '京东支出金额字段已自带退款净额化，独立退款行忽略避免重复扣减',
+      })
+      db.run('UPDATE ledger_entries SET direction = ?, category = ?, subcategory = ? WHERE id = ?',
+        ['ignore', 'ignore', '', r.id])
+      rawCache.delete(r.id)
+      result.ignored++
+      result.details.push({
+        refundId: r.id, refundTime: r.occurred_at, refundAmount: amt,
+        description: r.description, matched: true, action: 'ignore',
+        reason: '京东金额已净额化，独立退款行忽略',
+      })
+      continue
+    }
+
     const { valid, invalid } = findTarget(r, candidates, rawOf)
 
     // 原单是有效支出 → 净额化
