@@ -13,8 +13,7 @@ core/                       纯净业务内核，不耦合 HTTP / Web / CLI
 ├── api.py                  唯一入口 dispatch(action, params, session=None)
 ├── database.py             数据库引擎 / 会话 / 建表迁移（SQLite，WAL 模式）
 ├── models.py               ORM 模型
-├── taxonomy.py             固定分类体系 + 单层关键词扫描
-├── catalog.py              用户关键词文件读写
+├── taxonomy.py             分类体系工具（种子加载 + 单层关键词扫描）
 ├── seed.py                 播种 + 旧数据迁移
 ├── classify.py             单行 / 全量分类、转账识别
 ├── import_service.py       解析 → 分类 → 去重 → 入库
@@ -35,22 +34,24 @@ tests/test_refactor.py      重构一致性校验：对比重构前代码的输�
 
 ## 配置
 
-- 固定分类体系：`core/seed/subcategories.txt`（7 个一级 + 对应二级，禁止新增 / 删除分类，只能往固定二级里加关键词）
-- 用户关键词：`db/user-categories.txt`（页面上往固定二级加的词写这里，格式 `一级/二级:词1|词2`）
-- 流水库：`db/flow.db`（WAL 模式，支持网页进程与 Celery worker 并发访问）
+- 一级分类：数据库 `categories` 表。首次启动从根 `seeds/categories.json` 播种 7 个常见分类，之后可在页面自由新增 / 改名 / 删除
+- 二级分类：数据库 `subcategories` 表。默认不预置，由用户按需添加；每个一级下都有隐式「未分类」桶
+- 关键词：数据库 `category_keywords` 表，路径统一为 `一级/二级`。首次启动从根 `seeds/keywords.json` 播种（一级 → 二级 → 词，默认全部在「未分类」；可自行新建二级并把词挪进去）
+- 流水库：`db/flow.db`（WAL 模式，支持多进程并发访问）
 
-### 固定分类体系
+### 分类体系
 
-一级分类（7 个）：收入所得、衣食消费、生活缴费、交通出行、教育医疗、资债杂项、其他
+一笔账单扫完全部关键词，最长命中决定（一级 + 二级）；未命中平台映射兜底到一级 + 「未分类」，完全无匹配归「未分类」。
 
-一笔账单扫完全部二级关键词，最长命中决定（一级 + 二级）；未命中归「其他」。
+- 删除一级分类：其二级与关键词一并删除，历史流水归入「未分类」
+- 一级改名：级联更新二级、关键词路径与历史流水
+- 删除二级分类：其关键词删除，历史流水回到该一级的「未分类」
 
 环境变量（可选）：
 
 - `FLOW_HOST` 默认 `127.0.0.1`
 - `FLOW_PORT` 默认 `8011`
 - `FLOW_DB_PATH` 默认 `db/flow.db`
-- `FLOW_USER_RULES_PATH` 默认 `db/user-categories.txt`
 - `FLOW_NO_BROWSER` 设为 `1` 时启动后不自动打开浏览器
 
 ## 启动

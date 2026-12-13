@@ -77,6 +77,20 @@ function schema(): string {
     CREATE INDEX IF NOT EXISTS idx_ledger_category ON ledger_entries(category);
     CREATE INDEX IF NOT EXISTS idx_ledger_occurred ON ledger_entries(occurred_at);
     CREATE INDEX IF NOT EXISTS idx_ledger_dir      ON ledger_entries(direction);
+    CREATE TABLE IF NOT EXISTS categories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT UNIQUE NOT NULL,
+      sort INTEGER DEFAULT 0,
+      origin TEXT DEFAULT 'system'
+    );
+    CREATE TABLE IF NOT EXISTS subcategories (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      primary_name TEXT NOT NULL,
+      name TEXT NOT NULL,
+      sort INTEGER DEFAULT 0,
+      origin TEXT DEFAULT 'system',
+      UNIQUE(primary_name, name)
+    );
     CREATE TABLE IF NOT EXISTS category_keywords (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       category TEXT NOT NULL,

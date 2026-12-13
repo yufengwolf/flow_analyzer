@@ -237,11 +237,69 @@ def create_app() -> FastAPI:
 
     @app.post("/api/rules/categories")
     def create_category(payload: dict, db=Depends(db_session)) -> dict:
-        raise HTTPException(status_code=405, detail="分类已固定为 6 个一级 + 对应二级，不能新增")
+        try:
+            return dispatch("add_category", {"name": payload.get("name", "")}, session=db)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.patch("/api/rules/categories")
+    def rename_category(payload: dict, db=Depends(db_session)) -> dict:
+        try:
+            return dispatch(
+                "rename_category",
+                {"old_name": payload.get("old_name", ""), "new_name": payload.get("new_name", "")},
+                session=db,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="分类不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.delete("/api/rules/categories")
     def remove_category(category: str, db=Depends(db_session)) -> dict:
-        raise HTTPException(status_code=405, detail="分类已固定为 6 个一级 + 对应二级，不能删除")
+        try:
+            return dispatch("delete_category", {"name": category}, session=db)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="分类不存在") from exc
+
+    @app.post("/api/rules/subcategories")
+    def create_subcategory(payload: dict, db=Depends(db_session)) -> dict:
+        try:
+            return dispatch(
+                "add_subcategory",
+                {"primary": payload.get("primary", ""), "name": payload.get("name", "")},
+                session=db,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="一级分类不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.patch("/api/rules/subcategories")
+    def rename_subcategory(payload: dict, db=Depends(db_session)) -> dict:
+        try:
+            return dispatch(
+                "rename_subcategory",
+                {
+                    "primary": payload.get("primary", ""),
+                    "old_name": payload.get("old_name", ""),
+                    "new_name": payload.get("new_name", ""),
+                },
+                session=db,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="二级分类不存在") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/rules/subcategories")
+    def remove_subcategory(primary: str, name: str, db=Depends(db_session)) -> dict:
+        try:
+            return dispatch(
+                "delete_subcategory", {"primary": primary, "name": name}, session=db
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="二级分类不存在") from exc
 
     @app.post("/api/rules/keywords")
     def create_keyword(payload: dict, db=Depends(db_session)) -> dict:
@@ -251,6 +309,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail="分类和关键词都要填")
         try:
             return dispatch("add_keywords", {"category": category, "raw": word}, session=db)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="一级分类不存在") from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

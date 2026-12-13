@@ -500,8 +500,42 @@ function showRulesMsg(reclassified) {
   $("rules-msg").textContent = `已按当前规则重新分类，更新 ${reclassified} 条。`;
 }
 
+const RESERVED_SECONDARY = "未分类";
+
 let selectedPrimary = "";
-let selectedSecondary = "";
+let selectedSecondary = RESERVED_SECONDARY;
+
+function rulesMsg(text) {
+  $("rules-msg").textContent = text || "";
+}
+
+async function guardRulesAction(fn) {
+  try {
+    await fn();
+    return true;
+  } catch (error) {
+    rulesMsg(error.message);
+    return false;
+  }
+}
+
+function renderFamilyList(items) {
+  $("family-list").innerHTML = items
+    .map(
+      (row) => `<div class="rule-row"><span>${escapeCell(row.name)}</span>
+        <button class="linkish" data-del-family="${row.id}" type="button">删</button></div>`,
+    )
+    .join("");
+  $("family-list").querySelectorAll("[data-del-family]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const result = await api(`api/family/${btn.dataset.delFamily}`, {
+        method: "DELETE",
+      });
+      showRulesMsg(result.reclassified);
+      loadRules();
+    });
+  });
+}
 
 async function loadRules() {
   const [rules, family] = await Promise.all([api("api/rules"), api("api/family")]);
@@ -513,25 +547,28 @@ async function loadRules() {
   if (toggle) {
     toggle.checked = useSubcategory;
   }
+  renderFamilyList(family.items || []);
+
+  if (!items.length) {
+    $("category-tabs").innerHTML = '<p class="hint">还没有一级分类，先新增一个。</p>';
+    $("keyword-hint").textContent = "先新增一级分类。";
+    $("keyword-chips").innerHTML = "";
+    $("keyword-form").style.display = "none";
+    return;
+  }
+
   // 选中状态容错
-  if (selectedPrimary && !items.some((item) => item.category === selectedPrimary)) {
-    selectedPrimary = items[0]?.category || "";
-    selectedSecondary = "";
+  if (!items.some((item) => item.category === selectedPrimary)) {
+    selectedPrimary = items[0].category;
+    selectedSecondary = RESERVED_SECONDARY;
   }
-  if (!selectedPrimary) {
-    selectedPrimary = items[0]?.category || "";
+  const primaryItem = items.find((item) => item.category === selectedPrimary) || items[0];
+  selectedPrimary = primaryItem.category;
+  const secondaries = primaryItem.secondaries || [];
+  if (!secondaries.some((sub) => sub.name === selectedSecondary)) {
+    selectedSecondary = secondaries[0]?.name || RESERVED_SECONDARY;
   }
-  const primaryItem = items.find((item) => item.category === selectedPrimary);
-  const secondaries = primaryItem?.secondaries || [];
-  if (
-    selectedSecondary &&
-    !secondaries.some((sub) => sub.path === selectedSecondary)
-  ) {
-    selectedSecondary = secondaries[0]?.path || "";
-  }
-  if (!selectedSecondary) {
-    selectedSecondary = secondaries[0]?.path || "";
-  }
+  const isReserved = selectedSecondary === RESERVED_SECONDARY;
 
   // 一级分类按钮
   const primaryHtml = items
@@ -542,25 +579,13 @@ async function loadRules() {
         }">${escapeCell(item.category)}</button>`,
     )
     .join("");
-
-  // 二级分类按钮（仅当前一级下的）
+  // 二级分类按钮（含隐式「未分类」桶）
   const secondaryHtml = secondaries
     .map(
       (sub) =>
-        `<button type="button" data-secondary="${escapeCell(sub.path)}" class="${
-          sub.path === selectedSecondary ? "active" : ""
+        `<button type="button" data-secondary="${escapeCell(sub.name)}" class="${
+          sub.name === selectedSecondary ? "active" : ""
         }">${escapeCell(sub.name)}</button>`,
-    )
-    .join("");
-
-  // 当前二级的关键词（「其他」无二级，展示平路径关键词）
-  const currentSub = secondaries.find((sub) => sub.path === selectedSecondary);
-  const isFlat = secondaries.length === 0 && (primaryItem?.flat_keywords?.length || 0) > 0;
-  const keywords = isFlat ? primaryItem.flat_keywords : currentSub?.keywords || [];
-  const chipsHtml = keywords
-    .map(
-      (kw) =>
-        `<span class="kw-chip ${kw.origin === "user" ? "user" : ""}">${escapeCell(kw.word)}<button type="button" data-del-kw="${kw.id}" aria-label="删除 ${escapeCell(kw.word)}">×</button></span>`,
     )
     .join("");
 
@@ -568,28 +593,41 @@ async function loadRules() {
     <div class="cat-row-block">
       <span class="row-label">一级</span>
       <div class="cat-tabs">${primaryHtml}</div>
+      <div class="inline-form">
+        <button type="button" class="linkish" id="add-primary">＋新增</button>
+        <button type="button" class="linkish" id="rename-primary">改名</button>
+        <button type="button" class="linkish" id="delete-primary">删除</button>
+      </div>
     </div>
     <div class="cat-row-block">
       <span class="row-label">二级</span>
-      <div class="cat-tabs">${secondaryHtml || '<span class="hint">无二级分类</span>'}</div>
+      <div class="cat-tabs">${secondaryHtml}</div>
+      <div class="inline-form">
+        <button type="button" class="linkish" id="add-secondary">＋新增</button>
+        <button type="button" class="linkish" id="rename-secondary" ${isReserved ? "disabled" : ""}>改名</button>
+        <button type="button" class="linkish" id="delete-secondary" ${isReserved ? "disabled" : ""}>删除</button>
+      </div>
     </div>
   `;
 
-  if (isFlat) {
-    $("keyword-hint").textContent = `当前分类：${selectedPrimary}（兜底桶，无二级，关键词由系统维护，不支持手动添加）`;
-  } else {
-    $("keyword-hint").textContent = selectedSecondary
-      ? `当前分类：${selectedSecondary}`
-      : "先选上面的一级和二级分类。";
-  }
+  // 当前分类的关键词
+  const currentSub = secondaries.find((sub) => sub.name === selectedSecondary);
+  const keywords = currentSub?.keywords || [];
+  $("keyword-hint").textContent = `当前分类：${selectedPrimary}/${selectedSecondary}`;
   $("keyword-chips").innerHTML =
-    chipsHtml || '<span class="hint">暂无关键词，在下方添加。</span>';
-  $("keyword-form").style.display = isFlat ? "none" : "";
+    keywords
+      .map(
+        (kw) =>
+          `<span class="kw-chip ${kw.origin === "user" ? "user" : ""}">${escapeCell(kw.word)}<button type="button" data-del-kw="${kw.id}" aria-label="删除 ${escapeCell(kw.word)}">×</button></span>`,
+      )
+      .join("") || '<span class="hint">暂无关键词，在下方添加。</span>';
+  $("keyword-form").style.display = "";
 
+  // ===== 事件绑定 =====
   $("category-tabs").querySelectorAll("[data-primary]").forEach((btn) => {
     btn.addEventListener("click", () => {
       selectedPrimary = btn.dataset.primary;
-      selectedSecondary = "";
+      selectedSecondary = RESERVED_SECONDARY;
       loadRules();
     });
   });
@@ -609,20 +647,132 @@ async function loadRules() {
     });
   });
 
-  $("family-list").innerHTML = family.items
-    .map(
-      (row) => `<div class="rule-row"><span>${escapeCell(row.name)}</span>
-        <button class="linkish" data-del-family="${row.id}" type="button">删</button></div>`,
-    )
-    .join("");
-  $("family-list").querySelectorAll("[data-del-family]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const result = await api(`api/family/${btn.dataset.delFamily}`, {
-        method: "DELETE",
-      });
-      showRulesMsg(result.reclassified);
+  $("add-primary").addEventListener("click", async () => {
+    const name = (prompt("新的一级分类名称") || "").trim();
+    if (!name) {
+      return;
+    }
+    const ok = await guardRulesAction(() =>
+      api("api/rules/categories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      }),
+    );
+    if (ok) {
+      selectedPrimary = name;
+      selectedSecondary = RESERVED_SECONDARY;
+      rulesMsg(`已新增一级分类：${name}`);
       loadRules();
-    });
+    }
+  });
+
+  $("rename-primary").addEventListener("click", async () => {
+    const name = (prompt("重命名一级分类（历史流水一起更新）", selectedPrimary) || "").trim();
+    if (!name || name === selectedPrimary) {
+      return;
+    }
+    const ok = await guardRulesAction(() =>
+      api("api/rules/categories", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ old_name: selectedPrimary, new_name: name }),
+      }),
+    );
+    if (ok) {
+      selectedPrimary = name;
+      selectedSecondary = RESERVED_SECONDARY;
+      rulesMsg(`已重命名为：${name}`);
+      loadRules();
+    }
+  });
+
+  $("delete-primary").addEventListener("click", async () => {
+    if (
+      !confirm(
+        `删除一级分类「${selectedPrimary}」？\n该分类下的二级和关键词会一并删除，历史流水归入「${RESERVED_SECONDARY}」。`,
+      )
+    ) {
+      return;
+    }
+    const ok = await guardRulesAction(() =>
+      api(`api/rules/categories?category=${encodeURIComponent(selectedPrimary)}`, {
+        method: "DELETE",
+      }),
+    );
+    if (ok) {
+      selectedPrimary = "";
+      selectedSecondary = RESERVED_SECONDARY;
+      rulesMsg("已删除一级分类。");
+      loadRules();
+    }
+  });
+
+  $("add-secondary").addEventListener("click", async () => {
+    const name = (prompt(`在「${selectedPrimary}」下新增二级分类`) || "").trim();
+    if (!name) {
+      return;
+    }
+    const ok = await guardRulesAction(() =>
+      api("api/rules/subcategories", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ primary: selectedPrimary, name }),
+      }),
+    );
+    if (ok) {
+      selectedSecondary = name;
+      rulesMsg(`已新增二级分类：${selectedPrimary}/${name}`);
+      loadRules();
+    }
+  });
+
+  $("rename-secondary").addEventListener("click", async () => {
+    if (selectedSecondary === RESERVED_SECONDARY) {
+      return;
+    }
+    const name = (prompt("重命名二级分类（历史流水一起更新）", selectedSecondary) || "").trim();
+    if (!name || name === selectedSecondary) {
+      return;
+    }
+    const ok = await guardRulesAction(() =>
+      api("api/rules/subcategories", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          primary: selectedPrimary,
+          old_name: selectedSecondary,
+          new_name: name,
+        }),
+      }),
+    );
+    if (ok) {
+      selectedSecondary = name;
+      rulesMsg(`已重命名为：${selectedPrimary}/${name}`);
+      loadRules();
+    }
+  });
+
+  $("delete-secondary").addEventListener("click", async () => {
+    if (selectedSecondary === RESERVED_SECONDARY) {
+      return;
+    }
+    if (
+      !confirm(
+        `删除二级分类「${selectedPrimary}/${selectedSecondary}」？\n其关键词会一并删除，历史流水回到「${RESERVED_SECONDARY}」。`,
+      )
+    ) {
+      return;
+    }
+    const params = new URLSearchParams({ primary: selectedPrimary, name: selectedSecondary });
+    const ok = await guardRulesAction(() =>
+      api(`api/rules/subcategories?${params}`, { method: "DELETE" }),
+    );
+    if (ok) {
+      selectedSecondary = RESERVED_SECONDARY;
+      rulesMsg("已删除二级分类。");
+      loadRules();
+    }
   });
 }
 
@@ -658,16 +808,17 @@ $("reclassify-btn").addEventListener("click", async () => {
 
 $("keyword-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!selectedSecondary) {
-    $("rules-msg").textContent = "先选一个二级分类。";
+  if (!selectedPrimary) {
+    $("rules-msg").textContent = "先选一个一级分类。";
     return;
   }
   const form = new FormData(event.target);
+  const category = `${selectedPrimary}/${selectedSecondary}`;
   try {
     const result = await api("api/rules/keywords", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ category: selectedSecondary, word: form.get("word") }),
+      body: JSON.stringify({ category, word: form.get("word") }),
     });
     event.target.reset();
     showRulesMsg(result.reclassified);

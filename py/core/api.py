@@ -18,16 +18,21 @@ from .ledger import delete_entries, entry_to_dict, list_entries, list_grouped_en
 from .parsers.detect import list_platforms
 from .reports import build_report
 from .rules import (
+    add_category,
     add_family,
     add_keywords,
+    add_subcategory,
+    delete_category,
     delete_family,
     delete_keyword,
+    delete_subcategory,
     list_family,
     list_rules,
+    rename_category,
+    rename_subcategory,
 )
 from .settings import load_settings, save_settings
 from .snapshot import force_reclassify, load_applied_backup
-from .taxonomy import load_subcategories
 
 _DT_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d")
 
@@ -130,10 +135,6 @@ def _do_get_rules(session: Session, params: dict) -> dict:
         "items": list_rules(session),
         "applied_at": backup.get("applied_at"),
         "fingerprint": backup.get("fingerprint"),
-        "subcategories": {
-            parent: [name for name, _words in children]
-            for parent, children in load_subcategories().items()
-        },
         "settings": load_settings(),
     }
 
@@ -152,6 +153,35 @@ def _do_force_reclassify(session: Session, params: dict) -> dict:
 
 def _do_add_keywords(session: Session, params: dict) -> dict:
     return add_keywords(session, params.get("category", ""), params.get("raw", ""))
+
+
+def _do_add_category(session: Session, params: dict) -> dict:
+    return add_category(session, params.get("name", ""))
+
+
+def _do_rename_category(session: Session, params: dict) -> dict:
+    return rename_category(session, params.get("old_name", ""), params.get("new_name", ""))
+
+
+def _do_delete_category(session: Session, params: dict) -> dict:
+    return delete_category(session, params.get("name", ""))
+
+
+def _do_add_subcategory(session: Session, params: dict) -> dict:
+    return add_subcategory(session, params.get("primary", ""), params.get("name", ""))
+
+
+def _do_rename_subcategory(session: Session, params: dict) -> dict:
+    return rename_subcategory(
+        session,
+        params.get("primary", ""),
+        params.get("old_name", ""),
+        params.get("new_name", ""),
+    )
+
+
+def _do_delete_subcategory(session: Session, params: dict) -> dict:
+    return delete_subcategory(session, params.get("primary", ""), params.get("name", ""))
 
 
 def _do_delete_keyword(session: Session, params: dict) -> dict:
@@ -228,6 +258,12 @@ _ACTIONS: dict[str, Callable[[Session, dict], Any]] = {
     "force_reclassify": _do_force_reclassify,
     "add_keywords": _do_add_keywords,
     "delete_keyword": _do_delete_keyword,
+    "add_category": _do_add_category,
+    "rename_category": _do_rename_category,
+    "delete_category": _do_delete_category,
+    "add_subcategory": _do_add_subcategory,
+    "rename_subcategory": _do_rename_subcategory,
+    "delete_subcategory": _do_delete_subcategory,
     "list_family": _do_list_family,
     "add_family": _do_add_family,
     "delete_family": _do_delete_family,

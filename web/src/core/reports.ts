@@ -3,6 +3,7 @@
 
 import type { LedgerEntry } from './types'
 import { Decimal } from 'decimal.js'
+import { UNCATEGORIZED } from './constants'
 
 export type ReportKind = 'expense' | 'income'
 export type ReportGrain = 'month' | 'week' | 'year'
@@ -54,7 +55,7 @@ function buildForRows(rows: LedgerEntry[], grain: ReportGrain): OwnerReport {
     const amt = new Decimal(r.amount)
     total = total.plus(amt)
     periods.set(bucket(r.occurred_at, grain), (periods.get(bucket(r.occurred_at, grain)) ?? new Decimal('0')).plus(amt))
-    const primary = r.category || '其他'
+    const primary = r.category || UNCATEGORIZED
     cats.set(primary, (cats.get(primary) ?? new Decimal('0')).plus(amt))
     if (r.subcategory) {
       const m = subs.get(primary) ?? new Map<string, Decimal>()

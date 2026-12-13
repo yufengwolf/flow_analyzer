@@ -1,65 +1,66 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Plus, Minus, Home } from 'lucide-react'
-import { listKeywords, addKeyword, deleteKeyword, listFamilyAccounts, addFamilyAccount, deleteFamilyAccount, type CategoryKeywordRow } from '@/core/ledger'
-import { loadSeeds } from '@/core/taxonomy'
+import { Plus, Minus, Home, RefreshCw, Pencil, Trash2 } from 'lucide-react'
+import {
+  listKeywords, addKeyword, deleteKeyword,
+  listFamilyAccounts, addFamilyAccount, deleteFamilyAccount,
+  type CategoryKeywordRow,
+} from '@/core/ledger'
+import {
+  listCategories, listSubcategories, addCategory, renameCategory, deleteCategory,
+  addSubcategory, renameSubcategory, deleteSubcategory,
+  type CategoryRow, type SubcategoryRow,
+} from '@/core/categories'
+import { reclassifyAll, type ReclassifyResult } from '@/core/classify'
+import { RESERVED_SECONDARY } from '@/core/constants'
+import { formatDateTime, formatDirection, directionColor } from '@/utils/format'
 
 export default function RulesPage() {
+  const [cats, setCats] = useState<CategoryRow[]>([])
+  const [subs, setSubs] = useState<SubcategoryRow[]>([])
   const [keywords, setKeywords] = useState<CategoryKeywordRow[]>([])
   const [families, setFamilies] = useState<{ id: number; name: string }[]>([])
-  const [primaries, setPrimaries] = useState<string[]>([])
-  const [secondariesByPrimary, setSecondariesByPrimary] = useState<Record<string, string[]>>({})
   const [selectedPrimary, setSelectedPrimary] = useState<string | null>(null)
-  const [selectedSecondary, setSelectedSecondary] = useState<string | null>(null)
+  const [selectedSecondary, setSelectedSecondary] = useState<string>(RESERVED_SECONDARY)
   const [newKeyword, setNewKeyword] = useState('')
   const [newFamily, setNewFamily] = useState('')
+  const [applying, setApplying] = useState(false)
+  const [result, setResult] = useState<ReclassifyResult | null>(null)
+  const [onlyIgnored, setOnlyIgnored] = useState(false)
 
   const refresh = async () => {
-    setKeywords(await listKeywords())
-    setFamilies(await listFamilyAccounts())
+    const [c, k, f] = await Promise.all([listCategories(), listKeywords(), listFamilyAccounts()])
+    setCats(c)
+    setKeywords(k)
+    setFamilies(f)
+    setSelectedPrimary(prev => (prev && c.some(x => x.name === prev) ? prev : (c[0]?.name ?? null)))
+    return c
   }
+
+  useEffect(() => { refresh() }, [])
+
   useEffect(() => {
-    refresh()
+    if (!selectedPrimary) { setSubs([]); return }
     ;(async () => {
-      const seeds = await loadSeeds()
-      setPrimaries(seeds.categories)
-      const byP: Record<string, string[]> = {}
-      for (const [p, subs] of Object.entries(seeds.subcategories)) {
-        if (Array.isArray(subs)) {
-          byP[p] = [] // 其他平路径
-        } else {
-          byP[p] = Object.keys(subs)
-        }
-      }
-      setSecondariesByPrimary(byP)
+      const s = await listSubcategories(selectedPrimary)
+      setSubs(s)
+      setSelectedSecondary(prev =>
+        prev === RESERVED_SECONDARY || s.some(x => x.name === prev) ? prev : RESERVED_SECONDARY,
+      )
     })()
-  }, [])
+  }, [selectedPrimary])
 
-  useEffect(() => {
-    // 选中首个一级
-    if (!selectedPrimary && primaries.length) {
-      setSelectedPrimary(primaries[0])
-    }
-  }, [primaries, selectedPrimary])
-
-  useEffect(() => {
-    if (selectedPrimary) {
-      const subs = secondariesByPrimary[selectedPrimary] || []
-      if (subs.length && !subs.includes(selectedSecondary!)) {
-        setSelectedSecondary(subs[0])
-      } else if (!subs.length && selectedSecondary !== '') {
-        setSelectedSecondary('')
-      }
-    }
-  }, [selectedPrimary, secondariesByPrimary])
-
-  const selectedPath = selectedPrimary && selectedSecondary ? `${selectedPrimary}/${selectedSecondary}` : selectedPrimary || ''
+  const selectedPath = selectedPrimary ? `${selectedPrimary}/${selectedSecondary}` : ''
   const selectedKeywords = useMemo(
-    () => keywords.filter(k => k.category === selectedPath),
+    () => keywords.filter(k => {
+      const path = k.category.includes('/') ? k.category : `${k.category}/${RESERVED_SECONDARY}`
+      return path === selectedPath
+    }),
     [keywords, selectedPath],
   )
   const systemCount = selectedKeywords.filter(k => k.origin === 'system').length
   const userCount = selectedKeywords.filter(k => k.origin === 'user').length
 
+  // ===== 关键词 =====
   const doAddKeyword = async () => {
     if (!newKeyword.trim() || !selectedPath) return
     if (selectedKeywords.some(k => k.word === newKeyword.trim())) {
@@ -72,11 +73,74 @@ export default function RulesPage() {
   }
 
   const doDeleteKeyword = async (id: number, origin: string) => {
-    if (origin === 'system' && !confirm('确定删除系统关键词？恢复种子时会重新播种回来。')) return
+    if (origin === 'system' && !confirm('确定删除系统关键词？删除后需要手动加回。')) return
     await deleteKeyword(id)
     await refresh()
   }
 
+  // ===== 一级分类 =====
+  const doAddCategory = async () => {
+    const name = prompt('新的一级分类名称')?.trim()
+    if (!name) return
+    if (cats.some(c => c.name === name)) { alert('该一级分类已存在'); return }
+    await addCategory(name)
+    await refresh()
+    setSelectedPrimary(name)
+  }
+
+  const doRenameCategory = async () => {
+    if (!selectedPrimary) return
+    const name = prompt('重命名一级分类（历史流水会一起更新）', selectedPrimary)?.trim()
+    if (!name || name === selectedPrimary) return
+    if (cats.some(c => c.name === name)) { alert('该一级分类已存在'); return }
+    await renameCategory(selectedPrimary, name)
+    await refresh()
+    setSelectedPrimary(name)
+  }
+
+  const doDeleteCategory = async () => {
+    if (!selectedPrimary) return
+    if (!confirm(`删除一级分类「${selectedPrimary}」？\n该分类下的二级和关键词会一并删除，历史流水归入「未分类」。`)) return
+    await deleteCategory(selectedPrimary)
+    await refresh()
+    setSelectedPrimary(null)
+  }
+
+  // ===== 二级分类 =====
+  const doAddSubcategory = async () => {
+    if (!selectedPrimary) return
+    const name = prompt('新的二级分类名称')?.trim()
+    if (!name) return
+    if (name === RESERVED_SECONDARY || subs.some(s => s.name === name)) { alert('该二级分类已存在'); return }
+    await addSubcategory(selectedPrimary, name)
+    const s = await listSubcategories(selectedPrimary)
+    setSubs(s)
+    setSelectedSecondary(name)
+  }
+
+  const doRenameSubcategory = async () => {
+    if (!selectedPrimary || selectedSecondary === RESERVED_SECONDARY) return
+    const name = prompt('重命名二级分类（历史流水会一起更新）', selectedSecondary)?.trim()
+    if (!name || name === selectedSecondary) return
+    if (subs.some(s => s.name === name)) { alert('该二级分类已存在'); return }
+    await renameSubcategory(selectedPrimary, selectedSecondary, name)
+    const s = await listSubcategories(selectedPrimary)
+    setSubs(s)
+    setSelectedSecondary(name)
+    await refresh()
+  }
+
+  const doDeleteSubcategory = async () => {
+    if (!selectedPrimary || selectedSecondary === RESERVED_SECONDARY) return
+    if (!confirm(`删除二级分类「${selectedPrimary}/${selectedSecondary}」？\n其关键词会一并删除，历史流水回到「${RESERVED_SECONDARY}」。`)) return
+    await deleteSubcategory(selectedPrimary, selectedSecondary)
+    const s = await listSubcategories(selectedPrimary)
+    setSubs(s)
+    setSelectedSecondary(RESERVED_SECONDARY)
+    await refresh()
+  }
+
+  // ===== 家庭名单 =====
   const doAddFamily = async () => {
     if (!newFamily.trim()) return
     await addFamilyAccount(newFamily.trim())
@@ -84,59 +148,200 @@ export default function RulesPage() {
     await refresh()
   }
 
+  // ===== 重新应用规则 =====
+  const doReclassify = async () => {
+    if (applying) return
+    setApplying(true)
+    try {
+      const r = await reclassifyAll()
+      setResult(r)
+      setOnlyIgnored(false)
+    } catch (e: any) {
+      alert(`重算失败：${String(e?.message ?? e)}`)
+    } finally {
+      setApplying(false)
+    }
+  }
+
+  const changeRows = useMemo(() => {
+    if (!result) return []
+    return onlyIgnored
+      ? result.changes.filter(c => c.old_direction !== 'ignore' && c.new_direction === 'ignore')
+      : result.changes
+  }, [result, onlyIgnored])
+
   return (
     <div className="p-6 max-w-5xl">
-      <h1 className="text-2xl font-bold mb-1">🔧 分类规则</h1>
-      <p className="text-muted mb-6">固定分类体系：7 个一级，共 31 个二级。只能往二级里加关键词，不能改分类结构。</p>
+      <div className="flex items-start justify-between gap-4 mb-6">
+        <div>
+          <h1 className="text-2xl font-bold mb-1">🔧 分类规则</h1>
+          <p className="text-muted">
+            一级分类可自定义增删改；二级分类由你按需添加，未建二级的关键词归入该一级的「未分类」。
+          </p>
+        </div>
+        <button
+          className="btn-primary btn flex items-center gap-2 shrink-0"
+          onClick={doReclassify}
+          disabled={applying}
+          title="按当前关键词和家庭名单重新分类全部历史流水"
+        >
+          <RefreshCw size={14} className={applying ? 'animate-spin' : ''} />
+          {applying ? '重算中…' : '重新应用规则'}
+        </button>
+      </div>
 
-      {/* 一级分类按钮行 */}
+      {/* 重算结果 */}
+      {result && (
+        <div className="card mb-6 border-accent/40">
+          <div className="flex items-center justify-between mb-3">
+            <div className="font-semibold">重算完成</div>
+            <button className="text-xs text-muted hover:text-ink" onClick={() => setResult(null)}>关闭</button>
+          </div>
+          <div className="flex flex-wrap gap-x-8 gap-y-2 text-sm mb-4">
+            <div>扫描 <strong className="text-ink">{result.scanned}</strong> 条</div>
+            <div>更新 <strong className="text-accent">{result.updated}</strong> 条</div>
+            <div>新忽略 <strong className="text-accent2">{result.newly_ignored}</strong> 条</div>
+            <div>恢复 <strong className="text-blue">{result.restored}</strong> 条</div>
+          </div>
+
+          {result.updated === 0 ? (
+            <div className="text-sm text-muted">当前规则与已有数据一致，没有需要变更的流水。</div>
+          ) : (
+            <>
+              <label className="flex items-center gap-2 text-xs text-muted mb-2">
+                <input type="checkbox" checked={onlyIgnored} onChange={e => setOnlyIgnored(e.target.checked)} />
+                仅看新忽略的记录（{result.newly_ignored} 条）
+              </label>
+              <div className="max-h-[360px] overflow-auto border border-rule rounded-md">
+                <table>
+                  <thead>
+                    <tr>
+                      <th className="w-[110px]">最后交易</th>
+                      <th className="w-[120px]">对方</th>
+                      <th>说明</th>
+                      <th className="w-[150px]">分类</th>
+                      <th className="w-[110px]">方向</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {changeRows.length === 0 ? (
+                      <tr><td colSpan={5} className="text-center text-muted text-xs py-4">（无匹配记录）</td></tr>
+                    ) : changeRows.map(c => (
+                      <tr key={c.id}>
+                        <td className="text-xs text-muted">{formatDateTime(c.occurred_at)}</td>
+                        <td className="text-xs">{c.counterparty || '(未知)'}</td>
+                        <td className="text-xs text-muted truncate max-w-[280px]" title={c.description}>{c.description}</td>
+                        <td className="text-xs">
+                          <span className="text-muted">{c.old_category || '-'}</span>
+                          <span className="mx-1 text-muted">→</span>
+                          <span className="text-ink">{c.new_category || '-'}</span>
+                          {c.new_subcategory && <span className="text-muted">/{c.new_subcategory}</span>}
+                        </td>
+                        <td className="text-xs">
+                          <span className={directionColor(c.old_direction)}>{formatDirection(c.old_direction)}</span>
+                          <span className="mx-1 text-muted">→</span>
+                          <span className={directionColor(c.new_direction)}>{formatDirection(c.new_direction)}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* 一级分类 */}
       <div className="card mb-4">
-        <div className="text-xs text-muted mb-3">一级分类</div>
+        <div className="flex items-center justify-between mb-3">
+          <div className="text-xs text-muted">一级分类</div>
+          <div className="flex items-center gap-1.5">
+            {selectedPrimary && (
+              <>
+                <button className="btn btn-ghost py-1 px-2 text-xs flex items-center gap-1" onClick={doRenameCategory} title="重命名一级">
+                  <Pencil size={11} /> 改名
+                </button>
+                <button className="btn btn-ghost py-1 px-2 text-xs flex items-center gap-1 text-accent2" onClick={doDeleteCategory} title="删除一级">
+                  <Trash2 size={11} /> 删除
+                </button>
+              </>
+            )}
+            <button className="btn btn-ghost py-1 px-2 text-xs flex items-center gap-1" onClick={doAddCategory}>
+              <Plus size={11} /> 一级
+            </button>
+          </div>
+        </div>
         <div className="flex flex-wrap gap-2">
-          {primaries.map(p => (
+          {cats.length === 0 && <span className="text-xs text-muted">（暂无一级分类，点击右上角新增）</span>}
+          {cats.map(c => (
             <button
-              key={p}
+              key={c.id}
               type="button"
-              onClick={() => { setSelectedPrimary(p); setSelectedSecondary(null) }}
+              onClick={() => { setSelectedPrimary(c.name); setSelectedSecondary(RESERVED_SECONDARY) }}
               className={`px-4 py-1.5 rounded-md text-sm border transition-colors ${
-                selectedPrimary === p
+                selectedPrimary === c.name
                   ? 'bg-accent text-[#0f1218] border-accent font-semibold'
                   : 'bg-bg3 border-rule hover:border-accent text-ink'
               }`}
-            >{p}</button>
+            >{c.name}</button>
           ))}
         </div>
       </div>
 
-      {/* 二级分类按钮行 */}
-      {selectedPrimary && secondariesByPrimary[selectedPrimary]?.length > 0 && (
+      {/* 二级分类 */}
+      {selectedPrimary && (
         <div className="card mb-4">
-          <div className="text-xs text-muted mb-3">「{selectedPrimary}」的二级分类</div>
+          <div className="flex items-center justify-between mb-3">
+            <div className="text-xs text-muted">「{selectedPrimary}」的二级分类</div>
+            <div className="flex items-center gap-1.5">
+              {selectedSecondary !== RESERVED_SECONDARY && (
+                <>
+                  <button className="btn btn-ghost py-1 px-2 text-xs flex items-center gap-1" onClick={doRenameSubcategory} title="重命名二级">
+                    <Pencil size={11} /> 改名
+                  </button>
+                  <button className="btn btn-ghost py-1 px-2 text-xs flex items-center gap-1 text-accent2" onClick={doDeleteSubcategory} title="删除二级">
+                    <Trash2 size={11} /> 删除
+                  </button>
+                </>
+              )}
+              <button className="btn btn-ghost py-1 px-2 text-xs flex items-center gap-1" onClick={doAddSubcategory}>
+                <Plus size={11} /> 二级
+              </button>
+            </div>
+          </div>
           <div className="flex flex-wrap gap-2">
-            {secondariesByPrimary[selectedPrimary].map(s => (
+            <button
+              type="button"
+              onClick={() => setSelectedSecondary(RESERVED_SECONDARY)}
+              className={`px-3 py-1 rounded-md text-xs border transition-colors ${
+                selectedSecondary === RESERVED_SECONDARY
+                  ? 'bg-blue text-[#0f1218] border-blue font-semibold'
+                  : 'bg-bg3 border-rule hover:border-blue/60 text-muted'
+              }`}
+            >{RESERVED_SECONDARY}</button>
+            {subs.map(s => (
               <button
-                key={s}
+                key={s.id}
                 type="button"
-                onClick={() => setSelectedSecondary(s)}
+                onClick={() => setSelectedSecondary(s.name)}
                 className={`px-3 py-1 rounded-md text-xs border transition-colors ${
-                  selectedSecondary === s
+                  selectedSecondary === s.name
                     ? 'bg-blue text-[#0f1218] border-blue font-semibold'
                     : 'bg-bg3 border-rule hover:border-blue/60 text-ink'
                 }`}
-              >{s}</button>
+              >{s.name}</button>
             ))}
           </div>
         </div>
       )}
 
-      {/* 关键词列表 + 添加 */}
+      {/* 关键词 */}
       {selectedPath && (
         <div className="card mb-6">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <div className="font-semibold">
-                {selectedPath.includes('/') ? `${selectedPath}` : selectedPath}
-              </div>
+              <div className="font-semibold">{selectedPath}</div>
               <div className="text-xs text-muted mt-0.5">
                 共 {selectedKeywords.length} 个关键词（系统 {systemCount} · 自定义 {userCount}）
               </div>
@@ -190,7 +395,7 @@ export default function RulesPage() {
         </div>
         <div className="text-xs text-muted mb-4">
           对方账户命中这里的名字时，该笔账单会被自动标记为「忽略」（direction=ignore）。
-          例如「爸爸微信」转账给「妈妈」，两条都要忽略。
+          例如「爸爸微信」转账给「妈妈」，两条都要忽略。需填写对方账户全名（含别名后缀）。
         </div>
         <div className="flex flex-wrap gap-2 mb-4">
           {families.map(f => (

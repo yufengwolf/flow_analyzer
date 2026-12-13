@@ -1,21 +1,35 @@
 from __future__ import annotations
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
-from .models import CategoryKeyword, CategoryRule, FamilyAccount
-from .catalog import (
-    add_user_words,
-    hide_user_word,
-    save_user_catalog,
-    split_keywords,
-)
+from .models import Category, CategoryKeyword, FamilyAccount, LedgerEntry, Subcategory
 from .classify import reclassify_all
-from .taxonomy import FIXED_PRIMARIES, FIXED_SUBCATEGORIES, VALID_PATHS
+from .taxonomy import RESERVED_SECONDARY, UNCATEGORIZED
+
+# ===== 分类 / 二级分类的增删改（级联更新关键词与历史流水）=====
+
+
+def _get_category(session: Session, name: str) -> Category:
+    row = session.query(Category).filter(Category.name == name).first()
+    if row is None:
+        raise KeyError(name)
+    return row
+
+
+def _get_subcategory(session: Session, primary: str, name: str) -> Subcategory:
+    row = (
+        session.query(Subcategory)
+        .filter(Subcategory.primary_name == primary, Subcategory.name == name)
+        .first()
+    )
+    if row is None:
+        raise KeyError(f"{primary}/{name}")
+    return row
 
 
 def list_rules(session: Session) -> list[dict]:
-    """返回 7 个固定一级分类，每个带二级列表和关键词。"""
-    # 按 path 收集关键词
+    """返回全部一级分类，每个带二级列表和关键词（含隐式「未分类」桶）。"""
     by_path: dict[str, list[dict]] = {}
     rows = (
         session.query(CategoryKeyword)
@@ -27,80 +41,207 @@ def list_rules(session: Session) -> list[dict]:
             {"id": row.id, "word": row.word, "origin": row.origin or "system"}
         )
 
+    subs_by_primary: dict[str, list[str]] = {}
+    for row in session.query(Subcategory).order_by(Subcategory.sort, Subcategory.id).all():
+        subs_by_primary.setdefault(row.primary_name, []).append(row.name)
+
     result: list[dict] = []
-    for primary in FIXED_PRIMARIES:
-        secondaries = []
-        for sub in FIXED_SUBCATEGORIES.get(primary, []):
-            path = f"{primary}/{sub}"
-            secondaries.append(
-                {
-                    "name": sub,
-                    "path": path,
-                    "keywords": by_path.get(path, []),
-                }
-            )
+    for category in session.query(Category).order_by(Category.sort, Category.id).all():
+        paths = [RESERVED_SECONDARY] + subs_by_primary.get(category.name, [])
+        secondaries = [
+            {
+                "name": name,
+                "path": f"{category.name}/{name}",
+                "keywords": by_path.get(f"{category.name}/{name}", []),
+            }
+            for name in paths
+        ]
         result.append(
             {
-                "category": primary,
+                "category": category.name,
                 "secondaries": secondaries,
-                # 平路径关键词（无二级），目前只有「其他」（人情社交类）
-                "flat_keywords": by_path.get(primary, []),
+                # 保留字段：旧版「其他」平路径关键词
+                "flat_keywords": by_path.get(category.name, []),
             }
         )
     return result
 
 
-def _sync_joined(session: Session, path: str) -> None:
-    """CategoryRule.keywords 字段保留兼容（按一级汇总）。"""
-    primary = path.split("/", 1)[0] if "/" in path else path
-    words = [
-        row.word
-        for row in session.query(CategoryKeyword)
-        .filter(CategoryKeyword.category == path)
-        .order_by(CategoryKeyword.sort, CategoryKeyword.id)
+def add_category(session: Session, name: str) -> dict:
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("分类名不能为空")
+    if session.query(Category).filter(Category.name == name).first():
+        raise ValueError(f"分类已存在：{name}")
+    last = session.query(Category).order_by(Category.sort.desc()).first()
+    sort = (last.sort + 1) if last else 0
+    session.add(Category(name=name, sort=sort, origin="user"))
+    session.flush()
+    return {"category": name}
+
+
+def rename_category(session: Session, old_name: str, new_name: str) -> dict:
+    new_name = (new_name or "").strip()
+    if not new_name:
+        raise ValueError("分类名不能为空")
+    row = _get_category(session, old_name)
+    if new_name != old_name and session.query(Category).filter(Category.name == new_name).first():
+        raise ValueError(f"分类已存在：{new_name}")
+    row.name = new_name
+    # 二级分类
+    for sub in session.query(Subcategory).filter(Subcategory.primary_name == old_name).all():
+        sub.primary_name = new_name
+    # 关键词路径
+    for keyword in (
+        session.query(CategoryKeyword)
+        .filter(
+            or_(
+                CategoryKeyword.category == old_name,
+                CategoryKeyword.category.like(f"{old_name}/%"),
+            )
+        )
         .all()
-    ]
-    rule = session.query(CategoryRule).filter(CategoryRule.category == primary).first()
-    if rule:
-        existing = rule.keywords or ""
-        existing_words = [w for w in existing.split("|") if w]
-        for w in words:
-            if w not in existing_words:
-                existing_words.append(w)
-        rule.keywords = "|".join(existing_words)
+    ):
+        keyword.category = new_name + keyword.category[len(old_name):]
+    # 历史流水
+    session.query(LedgerEntry).filter(LedgerEntry.category == old_name).update(
+        {LedgerEntry.category: new_name}, synchronize_session=False
+    )
+    session.flush()
+    return {"category": new_name}
 
 
-def add_category(session: Session, category: str) -> dict:
-    """固定分类体系，禁止新增一级分类。"""
-    raise ValueError("分类已固定为 7 个一级 + 对应二级，不能新增")
+def delete_category(session: Session, name: str) -> dict:
+    row = _get_category(session, name)
+    session.query(CategoryKeyword).filter(
+        or_(
+            CategoryKeyword.category == name,
+            CategoryKeyword.category.like(f"{name}/%"),
+        )
+    ).delete(synchronize_session=False)
+    session.query(Subcategory).filter(Subcategory.primary_name == name).delete(
+        synchronize_session=False
+    )
+    session.query(LedgerEntry).filter(LedgerEntry.category == name).update(
+        {LedgerEntry.category: UNCATEGORIZED, LedgerEntry.subcategory: ""},
+        synchronize_session=False,
+    )
+    session.delete(row)
+    session.flush()
+    return {"deleted": name}
 
 
-def delete_category(session: Session, category: str) -> int:
-    """固定分类体系，禁止删除一级分类。"""
-    raise ValueError("分类已固定为 7 个一级 + 对应二级，不能删除")
+def add_subcategory(session: Session, primary: str, name: str) -> dict:
+    name = (name or "").strip()
+    if not name or name == RESERVED_SECONDARY:
+        raise ValueError(f"二级分类名不能为空，也不能是保留字「{RESERVED_SECONDARY}」")
+    _get_category(session, primary)
+    if (
+        session.query(Subcategory)
+        .filter(Subcategory.primary_name == primary, Subcategory.name == name)
+        .first()
+    ):
+        raise ValueError(f"二级分类已存在：{primary}/{name}")
+    last = (
+        session.query(Subcategory)
+        .filter(Subcategory.primary_name == primary)
+        .order_by(Subcategory.sort.desc())
+        .first()
+    )
+    sort = (last.sort + 1) if last else 0
+    session.add(Subcategory(primary_name=primary, name=name, sort=sort, origin="user"))
+    session.flush()
+    return {"primary": primary, "name": name}
+
+
+def rename_subcategory(session: Session, primary: str, old_name: str, new_name: str) -> dict:
+    new_name = (new_name or "").strip()
+    if not new_name or new_name == RESERVED_SECONDARY:
+        raise ValueError(f"二级分类名不能为空，也不能是保留字「{RESERVED_SECONDARY}」")
+    row = _get_subcategory(session, primary, old_name)
+    if new_name != old_name and (
+        session.query(Subcategory)
+        .filter(Subcategory.primary_name == primary, Subcategory.name == new_name)
+        .first()
+    ):
+        raise ValueError(f"二级分类已存在：{primary}/{new_name}")
+    row.name = new_name
+    session.query(CategoryKeyword).filter(
+        CategoryKeyword.category == f"{primary}/{old_name}"
+    ).update(
+        {CategoryKeyword.category: f"{primary}/{new_name}"}, synchronize_session=False
+    )
+    session.query(LedgerEntry).filter(
+        LedgerEntry.category == primary, LedgerEntry.subcategory == old_name
+    ).update({LedgerEntry.subcategory: new_name}, synchronize_session=False)
+    session.flush()
+    return {"primary": primary, "name": new_name}
+
+
+def delete_subcategory(session: Session, primary: str, name: str) -> dict:
+    row = _get_subcategory(session, primary, name)
+    session.query(CategoryKeyword).filter(
+        CategoryKeyword.category == f"{primary}/{name}"
+    ).delete(synchronize_session=False)
+    session.query(LedgerEntry).filter(
+        LedgerEntry.category == primary, LedgerEntry.subcategory == name
+    ).update({LedgerEntry.subcategory: RESERVED_SECONDARY}, synchronize_session=False)
+    session.delete(row)
+    session.flush()
+    return {"deleted": f"{primary}/{name}"}
+
+
+# ===== 关键词 =====
+
+
+def _validate_keyword_path(session: Session, path: str) -> str:
+    if not path:
+        raise ValueError("分类不能为空")
+    primary = path.split("/", 1)[0]
+    secondary = path.split("/", 1)[1] if "/" in path else RESERVED_SECONDARY
+    if not secondary:
+        secondary = RESERVED_SECONDARY
+    _get_category(session, primary)
+    if secondary != RESERVED_SECONDARY:
+        exists = (
+            session.query(Subcategory)
+            .filter(Subcategory.primary_name == primary, Subcategory.name == secondary)
+            .first()
+        )
+        if exists is None:
+            # 允许直接给新二级路径加词：自动补建二级分类
+            last = (
+                session.query(Subcategory)
+                .filter(Subcategory.primary_name == primary)
+                .order_by(Subcategory.sort.desc())
+                .first()
+            )
+            session.add(
+                Subcategory(
+                    primary_name=primary,
+                    name=secondary,
+                    sort=(last.sort + 1) if last else 0,
+                    origin="user",
+                )
+            )
+            session.flush()
+    return f"{primary}/{secondary}"
 
 
 def add_keywords(session: Session, category: str, raw: str) -> dict:
-    """往固定二级里加关键词。category 传「一级/二级」路径。"""
-    path = category.strip()
-    if path not in VALID_PATHS:
-        raise ValueError(f"分类路径不合法，必须是固定的一级/二级组合，收到：{path}")
-    words = split_keywords(raw, from_file=False)
+    """往「一级/二级」路径里加关键词。二级为空时落到「未分类」桶。"""
+    path = _validate_keyword_path(session, (category or "").strip())
+    words: list[str] = []
+    for part in (raw or "").replace("|", " ").split():
+        word = part.strip()
+        if word and word not in words:
+            words.append(word)
     if not words:
         raise ValueError("关键词不能空")
 
-    # 写用户配置（持久化）
-    from .catalog import load_user_catalog
-
-    catalog = load_user_catalog()
-    add_user_words(catalog, path, words)
-    save_user_catalog(catalog)
-
     existing = {
         row.word
-        for row in session.query(CategoryKeyword)
-        .filter(CategoryKeyword.category == path)
-        .all()
+        for row in session.query(CategoryKeyword).filter(CategoryKeyword.category == path).all()
     }
     last = (
         session.query(CategoryKeyword)
@@ -118,7 +259,6 @@ def add_keywords(session: Session, category: str, raw: str) -> dict:
         existing.add(word)
         added.append(word)
     session.flush()
-    _sync_joined(session, path)
     updated = reclassify_all(session)
     return {"category": path, "words": words, "added": added, "reclassified": updated}
 
@@ -128,16 +268,12 @@ def delete_keyword(session: Session, keyword_id: int) -> dict:
     if row is None:
         raise KeyError(keyword_id)
     path = row.category
-    system = (row.origin or "system") == "system"
-    from .catalog import load_user_catalog
-
-    catalog = load_user_catalog()
-    hide_user_word(catalog, path, row.word, system=system)
-    save_user_catalog(catalog)
     session.delete(row)
     session.flush()
-    _sync_joined(session, path)
     return {"category": path, "reclassified": reclassify_all(session)}
+
+
+# ===== 家庭账户 =====
 
 
 def list_family(session: Session) -> list[dict]:

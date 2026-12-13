@@ -1,256 +1,173 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from datetime import datetime
 
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from .models import CategoryKeyword, CategoryRule, FamilyAccount, LedgerEntry
-from .catalog import (
-    CatalogFile,
-    load_system_catalog,
-    load_user_catalog,
-    save_user_catalog,
-)
+from .models import AppMeta, Category, CategoryKeyword, FamilyAccount, LedgerEntry, Subcategory
 from .taxonomy import (
-    CATEGORY_RENAMES,
-    FIXED_PRIMARIES,
-    FIXED_SUBCATEGORIES,
+    RESERVED_SECONDARY,
     SEED,
-    VALID_KEYWORD_PATHS,
-    load_subcategories,
+    SEED_PRIMARIES,
+    load_keywords,
 )
 
 
-def _words_for(session: Session, path: str) -> list[CategoryKeyword]:
-    return (
+def _meta(session: Session) -> dict[str, str]:
+    return {row.key: row.value for row in session.query(AppMeta).all()}
+
+
+def _set_meta(session: Session, key: str, value: str) -> None:
+    row = session.get(AppMeta, key)
+    if row is None:
+        session.add(AppMeta(key=key, value=value))
+    else:
+        row.value = value
+
+
+def _legacy_primary_names(session: Session) -> list[str]:
+    """旧库的一级分类来自 category_rules 表（该表已不再使用，仅作升级数据来源）。"""
+    try:
+        rows = session.execute(text("SELECT category FROM category_rules ORDER BY sort, id")).all()
+    except Exception:  # 全新库没有这张表
+        return []
+    return [str(row[0]) for row in rows if row and row[0]]
+
+
+def _seed_categories(session: Session) -> None:
+    """一级分类：只在 categories 表为空时播种，之后完全由用户维护。"""
+    if session.query(Category).count() > 0:
+        return
+    names = _legacy_primary_names(session) or SEED_PRIMARIES
+    for index, name in enumerate(names):
+        session.add(Category(name=name, sort=index, origin="system"))
+    session.flush()
+
+
+def _dedupe_system_keywords(session: Session) -> None:
+    seen: set[tuple[str, str]] = set()
+    rows = (
         session.query(CategoryKeyword)
-        .filter(CategoryKeyword.category == path)
-        .order_by(CategoryKeyword.sort, CategoryKeyword.id)
+        .filter(CategoryKeyword.origin == "system")
+        .order_by(CategoryKeyword.id)
         .all()
     )
-
-
-def _ensure_rule(session: Session, category: str, sort: int) -> CategoryRule:
-    row = session.query(CategoryRule).filter(CategoryRule.category == category).first()
-    if row is None:
-        row = CategoryRule(category=category, keywords="", sort=sort, origin="system")
-        session.add(row)
-        session.flush()
-        return row
-    row.sort = sort
-    return row
-
-
-def _sync_joined(session: Session, path: str) -> None:
-    primary = path.split("/", 1)[0] if "/" in path else path
-    rule = session.query(CategoryRule).filter(CategoryRule.category == primary).first()
-    if not rule:
-        return
-    all_words: list[str] = []
-    for sub in FIXED_SUBCATEGORIES.get(primary, []):
-        for row in _words_for(session, f"{primary}/{sub}"):
-            if row.word not in all_words:
-                all_words.append(row.word)
-    rule.keywords = "|".join(all_words)
-
-
-def _set_system_words(session: Session, path: str, words: list[str], hidden: set[str]) -> None:
-    keep = [word for word in words if word not in hidden]
-    existing = _words_for(session, path)
-    by_word = {row.word: row for row in existing}
-    for index, word in enumerate(keep):
-        row = by_word.get(word)
-        if row is None:
-            session.add(CategoryKeyword(category=path, word=word, sort=index, origin="system"))
-        else:
-            row.sort = index
-            if row.origin != "user":
-                row.origin = "system"
-    keep_set = set(keep)
-    for row in existing:
-        if row.origin == "system" and row.word not in keep_set:
+    for row in rows:
+        key = (row.category, row.word)
+        if key in seen:
             session.delete(row)
-    session.flush()
-    _sync_joined(session, path)
-
-
-def _add_user_words(session: Session, path: str, words: list[str]) -> None:
-    existing = {row.word for row in _words_for(session, path)}
-    last = max((row.sort for row in _words_for(session, path)), default=-1)
-    for word in words:
-        if word in existing:
-            continue
-        last += 1
-        session.add(CategoryKeyword(category=path, word=word, sort=last, origin="user"))
-        existing.add(word)
-    session.flush()
-    _sync_joined(session, path)
-
-
-def _migrate_user_catalog(user: CatalogFile) -> CatalogFile:
-    """旧路径名不在固定集合里的丢弃（全新体系，旧分类名作废）。含「其他」平路径。"""
-    clean = CatalogFile()
-    for path in user.order:
-        if path in VALID_KEYWORD_PATHS:
-            if path not in clean.order:
-                clean.order.append(path)
-            clean.extras[path] = list(user.extras.get(path, []))
-    for path, words in user.hidden_words.items():
-        if path in VALID_KEYWORD_PATHS:
-            clean.hidden_words[path] = list(words)
-    clean.hidden_categories = [
-        c for c in user.hidden_categories if c in FIXED_PRIMARIES
-    ]
-    return clean
-
-
-def _system_paths() -> list[tuple[str, list[str]]]:
-    """从 subcategories.txt 读系统关键词，返回 [(path, [words])]。空二级走平路径（其他）。"""
-    subs = load_subcategories()
-    result: list[tuple[str, list[str]]] = []
-    for primary in FIXED_PRIMARIES:
-        for sub, words in subs.get(primary, []):
-            path = f"{primary}/{sub}" if sub else primary
-            result.append((path, words))
-    return result
-
-
-def _salvage_into_user(session: Session, user: CatalogFile) -> CatalogFile:
-    if user.order or user.hidden_words or user.hidden_categories:
-        return user
-    valid = VALID_KEYWORD_PATHS
-    changed = False
-    for row in session.query(CategoryKeyword).filter(CategoryKeyword.origin == "user").all():
-        if row.category not in valid:
-            continue
-        if row.category not in user.order:
-            user.order.append(row.category)
-        extras = user.extras.setdefault(row.category, [])
-        if row.word not in extras:
-            extras.append(row.word)
-            changed = True
-    if changed:
-        save_user_catalog(user)
-    return user
-
-
-_SPECIFIC_PATH_MOVES = {
-    "资债杂项/娱乐休闲": "交通出行/娱乐休闲",
-    "文教医疗/会员订阅": "生活缴费/会员订阅",
-    "文教医疗/人情社交": "其他",
-    "居住开销/其他居住": "生活缴费/其他生活缴费",
-    "文教医疗/其他文教医疗": "教育医疗/其他教育医疗",
-}
-
-
-def _keyword_target_path(path: str) -> str:
-    if path in _SPECIFIC_PATH_MOVES:
-        return _SPECIFIC_PATH_MOVES[path]
-    if path.startswith("居住开销/"):
-        return "生活缴费/" + path.split("/", 1)[1]
-    if path.startswith("文教医疗/"):
-        return "教育医疗/" + path.split("/", 1)[1]
-    return path
-
-
-def _migrate_legacy_taxonomy(session: Session) -> None:
-    """旧库迁移到 0.2.3 体系：一级改名 + 二级移动/合并。全新库无操作。"""
-    # 1. 一级规则改名（新名已存在则丢弃旧规则）
-    for old, new in CATEGORY_RENAMES.items():
-        old_rule = session.query(CategoryRule).filter(CategoryRule.category == old).first()
-        if not old_rule:
-            continue
-        new_rule = session.query(CategoryRule).filter(CategoryRule.category == new).first()
-        if new_rule:
-            session.delete(old_rule)
         else:
-            old_rule.category = new
+            seen.add(key)
     session.flush()
 
-    # 2. 关键词路径迁移（目标路径已含同词则丢弃本行，避免唯一约束冲突）
-    keyword_rows = session.query(CategoryKeyword).all()
-    existing = {(row.category, row.word) for row in keyword_rows}
-    for row in keyword_rows:
-        target = _keyword_target_path(row.category)
+
+def _migrate_keyword_paths(session: Session) -> None:
+    """系统关键词统一挂到「一级/未分类」；扁平路径补上 /未分类。幂等。"""
+    rows = session.query(CategoryKeyword).all()
+    existing = {(row.category, row.word): row for row in rows}
+    for row in rows:
+        primary = row.category.split("/", 1)[0] if "/" in row.category else row.category
+        target = f"{primary}/{RESERVED_SECONDARY}"
         if target == row.category:
             continue
-        if (target, row.word) in existing:
+        clash = existing.get((target, row.word))
+        existing.pop((row.category, row.word), None)
+        if clash is not None:
             session.delete(row)
         else:
-            existing.remove((row.category, row.word))
             row.category = target
-            existing.add((target, row.word))
+            existing[(target, row.word)] = row
     session.flush()
 
-    # 3. 流水迁移
-    entries = session.query(LedgerEntry).all()
-    for entry in entries:
-        cat = entry.category
-        sub = getattr(entry, "subcategory", "") or ""
-        new_cat, new_sub = cat, sub
-        if cat == "居住开销":
-            new_cat = "生活缴费"
-            if sub == "其他居住":
-                new_sub = "其他生活缴费"
-        elif cat == "文教医疗":
-            if sub == "人情社交":
-                new_cat, new_sub = "其他", ""
-            elif sub == "会员订阅":
-                new_cat, new_sub = "生活缴费", "会员订阅"
-            else:
-                new_cat = "教育医疗"
-                if sub == "其他文教医疗":
-                    new_sub = "其他教育医疗"
-        elif cat == "资债杂项" and sub == "娱乐休闲":
-            new_cat, new_sub = "交通出行", "娱乐休闲"
-        if new_cat != cat or new_sub != sub:
-            entry.category = new_cat
-            entry.subcategory = new_sub
+
+def _ensure_subcategory(session: Session, primary: str, name: str, origin: str = "system") -> None:
+    """确保二级分类存在（「未分类」为隐式桶，不入表）。"""
+    if not name or name == RESERVED_SECONDARY:
+        return
+    exists = (
+        session.query(Subcategory)
+        .filter(Subcategory.primary_name == primary, Subcategory.name == name)
+        .first()
+    )
+    if exists is not None:
+        return
+    last = (
+        session.query(Subcategory)
+        .filter(Subcategory.primary_name == primary)
+        .order_by(Subcategory.sort.desc())
+        .first()
+    )
+    session.add(
+        Subcategory(
+            primary_name=primary,
+            name=name,
+            sort=(last.sort + 1) if last else 0,
+            origin=origin,
+        )
+    )
     session.flush()
+
+
+def _seed_system_keywords(session: Session) -> None:
+    """首次启动把 seeds/keywords.json 播种到「一级/二级」，默认二级为「未分类」。"""
+    names = {row.name for row in session.query(Category).all()}
+    seen: set[tuple[str, str]] = set()
+    sort = 0
+    for primary, secondaries in load_keywords().items():
+        if primary not in names:
+            continue
+        for secondary, words in secondaries.items():
+            sub = secondary or RESERVED_SECONDARY
+            _ensure_subcategory(session, primary, sub)
+            path = f"{primary}/{sub}"
+            for word in words:
+                if not word or (path, word) in seen:
+                    continue
+                seen.add((path, word))
+                sort += 1
+                session.add(
+                    CategoryKeyword(category=path, word=word, sort=sort, origin="system")
+                )
+    session.flush()
+
+
+def _sync_subcategories_from_keywords(session: Session) -> None:
+    """用户关键词里的「一级/二级」路径同步进 subcategories 表。幂等。"""
+    for row in session.query(CategoryKeyword).all():
+        if "/" not in row.category:
+            continue
+        primary, secondary = row.category.split("/", 1)
+        _ensure_subcategory(session, primary, secondary, origin="user")
 
 
 def seed_defaults(session: Session) -> None:
-    _migrate_legacy_taxonomy(session)
+    meta = _meta(session)
+    first_run = "seeded_at" not in meta
+    has_data = (
+        session.query(CategoryKeyword).count() > 0
+        or session.query(LedgerEntry).count() > 0
+        or bool(_legacy_primary_names(session))
+    )
+    upgrade = first_run and has_data
 
-    # 7 个一级 CategoryRule
-    for index, primary in enumerate(FIXED_PRIMARIES):
-        _ensure_rule(session, primary, index)
+    _seed_categories(session)
+    _dedupe_system_keywords(session)
+    # 旧库一次性迁移：历史关键词路径统一到「未分类」；之后不再改写，避免冲掉自定义二级
+    if "keyword_paths_migrated" not in meta:
+        _migrate_keyword_paths(session)
+        _set_meta(
+            session,
+            "keyword_paths_migrated",
+            datetime.now().isoformat(sep=" ", timespec="seconds"),
+        )
 
-    # 系统关键词：从 subcategories.txt 按 path 播种
-    system_paths = _system_paths()
-    user = _migrate_user_catalog(load_user_catalog())
-    save_user_catalog(user)
-    user = _salvage_into_user(session, user)
-    hidden_words = user.hidden_words
+    # 只有全新库才播种系统关键词；老库升级不重播，避免把用户删过的系统词加回来
+    if first_run and not upgrade:
+        _seed_system_keywords(session)
 
-    for path, words in system_paths:
-        hidden = set(hidden_words.get(path, []))
-        _set_system_words(session, path, words, hidden)
-        extra = [word for word in user.extras.get(path, []) if word not in hidden]
-        if extra:
-            _add_user_words(session, path, extra)
-
-    # 删除不在固定体系里的旧系统关键词
-    valid_paths = VALID_KEYWORD_PATHS
-    for row in session.query(CategoryKeyword).all():
-        if row.origin == "system" and row.category not in valid_paths:
-            session.delete(row)
-    # 删除不在固定体系里的旧 CategoryRule
-    for rule in session.query(CategoryRule).all():
-        if rule.category not in FIXED_PRIMARIES:
-            session.query(CategoryKeyword).filter(
-                CategoryKeyword.category == rule.category
-            ).delete(synchronize_session=False)
-            session.delete(rule)
-
-    session.flush()
-
-    # 数据迁移：旧「资债杂项/其他资债」流水归入新一级「其他」（无二级）
-    session.query(LedgerEntry).filter(
-        LedgerEntry.category == "资债杂项",
-        LedgerEntry.subcategory == "其他资债",
-    ).update({LedgerEntry.category: "其他", LedgerEntry.subcategory: ""}, synchronize_session=False)
+    _sync_subcategories_from_keywords(session)
 
     if session.query(FamilyAccount).count() == 0:
         family_path = SEED / "family_accounts.json"
@@ -259,3 +176,7 @@ def seed_defaults(session: Session) -> None:
             for name in data:
                 if name and name.strip():
                     session.add(FamilyAccount(name=name.strip()))
+
+    if first_run:
+        _set_meta(session, "seeded_at", datetime.now().isoformat(sep=" ", timespec="seconds"))
+    session.flush()

@@ -101,7 +101,7 @@ function rowMap(columns: string[], row: string[]): Record<string, string> {
 }
 
 // Python: map_direction
-function mapDirection(raw: string): ParsedRow['direction'] {
+export function mapDirection(raw: string): ParsedRow['direction'] {
   if (raw === '支出') return 'expense'
   if (raw === '收入') return 'income'
   if (raw === '不计收支' || raw === '/' || raw === '转账') return 'transfer'
@@ -144,7 +144,7 @@ function parseDatetime(raw: string): string {
 }
 
 // Python: should_ignore —— 0 元、unknown/转账、关闭/退款
-function shouldIgnore(status: string, direction: string, amount: number): boolean {
+export function shouldIgnore(status: string, direction: string, amount: number): boolean {
   if (amount === 0) return true
   if (direction === 'transfer') return true
   if (direction === 'unknown') return true

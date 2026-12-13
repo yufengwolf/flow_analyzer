@@ -1,44 +1,104 @@
-// 播种 —— 首次启动时把系统关键词 / 家庭名单写进 DB
-// 等价 Python core/seed.py
+// 播种与迁移
+// 1. 一级分类：首次播种 seeds/categories.json（7 个），之后完全由用户维护
+// 2. 二级分类：不预置，由用户自行添加
+// 3. 系统关键词：上提为「一级/未分类」，旧库里的「一级/二级」系统关键词自动迁移
+// 4. 家庭名单：仅首次播种
 
 import { getDB } from './storage'
 import { loadSeeds } from './taxonomy'
+import { RESERVED_SECONDARY } from './constants'
 
 export async function ensureSeeded(): Promise<void> {
   const db = await getDB()
-  const count = db.exec('SELECT COUNT(*) as c FROM category_keywords')[0]?.c ?? 0
-  if (count > 0) return // 已播种过
-
   const seeds = await loadSeeds()
 
-  // 1. family_accounts
-  for (const name of seeds.familyAccounts) {
-    db.run('INSERT OR IGNORE INTO family_accounts(name) VALUES (?)', [name])
+  const meta = (key: string): string => {
+    const rows = db.exec('SELECT value FROM app_meta WHERE key = ?', [key]) as { value: string }[]
+    return rows[0]?.value ?? ''
+  }
+  const setMeta = (key: string, value: string) => {
+    db.run('INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)', [key, value])
   }
 
-  // 2. category_keywords —— 把 subcategories.json 展平
-  let sort = 0
-  for (const [primary, subs] of Object.entries(seeds.subcategories)) {
-    if (Array.isArray(subs)) {
-      for (const w of subs) {
-        sort++
-        db.run('INSERT INTO category_keywords(category, word, origin, sort) VALUES (?, ?, ?, ?)',
-          [primary, w, 'system', sort])
-      }
-      continue
-    }
-    for (const [secondary, words] of Object.entries(subs)) {
-      const path = `${primary}/${secondary}`
-      for (const w of words) {
-        sort++
-        db.run('INSERT INTO category_keywords(category, word, origin, sort) VALUES (?, ?, ?, ?)',
-          [path, w, 'system', sort])
+  const firstRun = !meta('seeded_at')
+
+  // 1. 一级分类：只在从未播种过时填充，之后完全由用户维护
+  const catCount = db.exec('SELECT COUNT(*) as c FROM categories')[0]?.c ?? 0
+  if (!meta('categories_seeded') && catCount === 0) {
+    seeds.categories.forEach((name, i) => {
+      db.run('INSERT OR IGNORE INTO categories(name, sort, origin) VALUES (?, ?, ?)', [name, i, 'system'])
+    })
+    setMeta('categories_seeded', new Date().toISOString())
+  }
+
+  // 2. 旧库一次性迁移：历史关键词路径统一到「未分类」；之后不再改写，避免冲掉自定义二级
+  if (!meta('keyword_paths_migrated')) {
+    db.run(
+      `UPDATE category_keywords
+          SET category = substr(category, 1, instr(category, '/') - 1) || '/' || ?
+        WHERE origin = 'system' AND instr(category, '/') > 0`,
+      [RESERVED_SECONDARY],
+    )
+    db.run(
+      `UPDATE category_keywords SET category = category || '/' || ? WHERE instr(category, '/') = 0`,
+      [RESERVED_SECONDARY],
+    )
+    setMeta('keyword_paths_migrated', new Date().toISOString())
+  }
+  // 系统关键词去重（同一路径下重复词只留一条）
+  db.run(
+    `DELETE FROM category_keywords
+      WHERE origin = 'system'
+        AND id NOT IN (SELECT MIN(id) FROM category_keywords GROUP BY category, word)`,
+  )
+
+  // 3. 首次播种系统关键词（全部挂一级的未分类桶）
+  if (firstRun) {
+    let sort = 0
+    for (const [primary, value] of Object.entries(seeds.keywords)) {
+      const secondaries = Array.isArray(value) ? { [RESERVED_SECONDARY]: value } : value
+      for (const [secondary, words] of Object.entries(secondaries)) {
+        const sub = secondary || RESERVED_SECONDARY
+        if (sub !== RESERVED_SECONDARY) {
+          db.run(
+            `INSERT OR IGNORE INTO subcategories(primary_name, name, sort, origin)
+             VALUES (?, ?, (SELECT COALESCE(MAX(sort),0)+1 FROM subcategories WHERE primary_name = ?), 'system')`,
+            [primary, sub, primary],
+          )
+        }
+        for (const w of words) {
+          sort++
+          db.run('INSERT INTO category_keywords(category, word, origin, sort) VALUES (?, ?, ?, ?)', [
+            `${primary}/${sub}`,
+            w,
+            'system',
+            sort,
+          ])
+        }
       }
     }
   }
 
-  // 3. app_meta
-  db.run('INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, ?)', ['seeded_at', new Date().toISOString()])
+  // 4. 用户自建关键词里的二级路径同步进 subcategories 表（幂等）
+  db.run(
+    `INSERT OR IGNORE INTO subcategories(primary_name, name, sort, origin)
+     SELECT substr(category, 1, instr(category, '/') - 1),
+            substr(category, instr(category, '/') + 1),
+            0, 'user'
+       FROM category_keywords
+      WHERE instr(category, '/') > 0
+        AND substr(category, instr(category, '/') + 1) <> ?`,
+    [RESERVED_SECONDARY],
+  )
+
+  // 5. 家庭名单（仅首次）
+  if (firstRun) {
+    for (const name of seeds.familyAccounts) {
+      db.run('INSERT OR IGNORE INTO family_accounts(name) VALUES (?)', [name])
+    }
+  }
+
+  if (firstRun) setMeta('seeded_at', new Date().toISOString())
 
   await db.save()
 }

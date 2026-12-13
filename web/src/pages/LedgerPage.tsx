@@ -186,8 +186,9 @@ export default function LedgerPage() {
               <th>对方账户</th>
               <th className="w-[110px]">最后交易</th>
               <th className="w-[80px]">平台</th>
-              <th className="w-[70px]">方向</th>
-              <th className="w-[100px] text-right">金额合计</th>
+              <th className="w-[96px] text-right">收入</th>
+              <th className="w-[96px] text-right">支出</th>
+              <th className="w-[86px] text-right">转账</th>
               <th className="w-[100px]">分类</th>
               <th className="w-[60px] text-right">笔数</th>
             </tr>
@@ -208,9 +209,14 @@ export default function LedgerPage() {
                     <td className="font-medium">{g.counterparty || '(未知)'}</td>
                     <td className="text-xs text-muted">{formatDateTime(g.last_time)}</td>
                     <td className="text-xs">{g.source}</td>
-                    <td className={directionColor(g.direction)}>{formatDirection(g.direction)}</td>
-                    <td className={`text-right font-mono ${directionColor(g.direction)}`}>
-                      {formatAmount(g.total)}
+                    <td className="text-right font-mono text-accent">
+                      {g.income > 0 ? formatAmount(g.income) : <span className="text-muted">-</span>}
+                    </td>
+                    <td className="text-right font-mono text-accent2">
+                      {g.expense > 0 ? formatAmount(g.expense) : <span className="text-muted">-</span>}
+                    </td>
+                    <td className="text-right font-mono text-muted">
+                      {g.transfer > 0 ? formatAmount(g.transfer) : '-'}
                     </td>
                     <td className="text-xs">{g.category || '-'}</td>
                     <td className="text-right font-mono text-sm">{g.count}</td>
@@ -229,6 +235,7 @@ export default function LedgerPage() {
                       <td colSpan={2} className="text-muted truncate max-w-[260px]" title={r.description}>{r.description || r.raw_category}</td>
                       <td className={directionColor(r.direction)}>{formatDirection(r.direction)}</td>
                       <td className={`text-right font-mono ${directionColor(r.direction)}`}>{formatAmount(r.amount)}</td>
+                      <td></td>
                       <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category}</td>
                       <td></td>
                     </tr>

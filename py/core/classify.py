@@ -5,16 +5,19 @@ from decimal import Decimal
 
 from sqlalchemy.orm import Session
 
-from .models import CategoryKeyword, FamilyAccount, LedgerEntry
+from .models import Category, CategoryKeyword, FamilyAccount, LedgerEntry, Subcategory
 from .parsers.base import ParsedRow, cross_platform_duplicate, map_direction, should_ignore
 from .taxonomy import (
-    FALLBACK_SECONDARY,
+    RESERVED_SECONDARY,
     infer_channel_default,
     keyword_text,
-    load_channels,
     map_platform_category,
     pick_taxonomy,
 )
+
+
+def load_categories(session: Session) -> set[str]:
+    return {row.name for row in session.query(Category).all()}
 
 
 def load_taxonomy(session: Session) -> list[tuple[str, list[tuple[str, str]]]]:
@@ -27,14 +30,21 @@ def load_taxonomy(session: Session) -> list[tuple[str, list[tuple[str, str]]]]:
     grouped: dict[str, list[tuple[str, str]]] = {}
     for row in rows:
         grouped.setdefault(row.category, []).append((row.word, row.origin or "system"))
-    # 固定顺序：按 FIXED_PRIMARIES + 二级列表排序，未命中路径排最后
-    from .taxonomy import FIXED_SUBCATEGORIES
+
+    # 固定顺序：按用户维护的一级 / 二级顺序，未覆盖路径排最后
+    primaries = [row.name for row in session.query(Category).order_by(Category.sort, Category.id).all()]
+    subs: dict[str, list[str]] = {}
+    for row in session.query(Subcategory).order_by(Subcategory.sort, Subcategory.id).all():
+        subs.setdefault(row.primary_name, []).append(row.name)
 
     order: list[str] = []
-    for primary, subs in FIXED_SUBCATEGORIES.items():
-        for sub in subs:
-            path = f"{primary}/{sub}"
+    for primary in primaries:
+        paths = [f"{primary}/{RESERVED_SECONDARY}"] + [f"{primary}/{name}" for name in subs.get(primary, [])]
+        for path in paths:
             if path in grouped:
+                order.append(path)
+        for path in grouped:
+            if path.startswith(primary + "/") and path not in order:
                 order.append(path)
     for path in grouped:
         if path not in order:
@@ -50,6 +60,7 @@ def classify_row(
     row: ParsedRow,
     taxonomy: list[tuple[str, list[tuple[str, str]]]],
     family: set[str],
+    categories: set[str],
     *,
     channels: set[str] | None = None,
 ) -> ParsedRow:
@@ -80,6 +91,7 @@ def classify_row(
     primary, secondary = pick_taxonomy(
         text,
         taxonomy,
+        categories,
         mapped_primary=mapped,
         channel_default=infer_channel_default(text),
     )
@@ -91,7 +103,8 @@ def classify_row(
 def classify_rows(session: Session, rows: list[ParsedRow]) -> list[ParsedRow]:
     taxonomy = load_taxonomy(session)
     family = family_names(session)
-    return [classify_row(row, taxonomy, family) for row in rows]
+    categories = load_categories(session)
+    return [classify_row(row, taxonomy, family, categories) for row in rows]
 
 
 def _parsed_from_entry(entry: LedgerEntry) -> ParsedRow:
@@ -126,11 +139,12 @@ def _parsed_from_entry(entry: LedgerEntry) -> ParsedRow:
 def reclassify_all(session: Session, progress=None) -> int:
     taxonomy = load_taxonomy(session)
     family = family_names(session)
+    categories = load_categories(session)
     updated = 0
     entries = session.query(LedgerEntry).all()
     total = len(entries)
     for index, entry in enumerate(entries, 1):
-        parsed = classify_row(_parsed_from_entry(entry), taxonomy, family)
+        parsed = classify_row(_parsed_from_entry(entry), taxonomy, family, categories)
         if (
             entry.category != parsed.category
             or entry.direction != parsed.direction

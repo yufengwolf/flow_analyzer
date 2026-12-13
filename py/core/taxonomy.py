@@ -9,6 +9,10 @@ from pathlib import Path
 # 从 py/core/taxonomy.py 往上三层：py → flow-analyzer → flow-analyzer/seeds
 SEED = Path(__file__).resolve().parent.parent.parent / "seeds"
 
+# 保留字：一级分类缺失时的兜底桶名；也是每个一级下隐式的二级桶名
+UNCATEGORIZED = "未分类"
+RESERVED_SECONDARY = UNCATEGORIZED
+
 
 def _seed_path(name: str) -> Path:
     return SEED / name
@@ -20,38 +24,8 @@ def _load_json(path: Path) -> dict | list:
         return json.load(f)
 
 
-# 固定一级分类（7个，禁止新增/删除；从根 seeds/categories.json 动态加载）
-FIXED_PRIMARIES: list[str] = _load_json(_seed_path("categories.json"))  # type: ignore[assignment]
-
-# 固定二级分类：一级 -> [二级列表]（从根 seeds/subcategories.json 动态加载）
-_subcats_json: dict[str, dict[str, list[str]]] = _load_json(_seed_path("subcategories.json"))  # type: ignore[assignment]
-FIXED_SUBCATEGORIES: dict[str, list[str]] = {
-    primary: list(secondaries.keys()) if isinstance(secondaries, dict) else []
-    for primary, secondaries in _subcats_json.items()
-}
-# 「其他」无二级 —— 如果 JSON 里 "其他" 存的是列表（关键词兜底），补空二级
-FIXED_SUBCATEGORIES.setdefault("其他", [])
-
-# 兜底二级：一级 -> 其他X（「其他」和「资债杂项」不设兜底二级，未命中直接进「其他」）
-FALLBACK_SECONDARY = {
-    "收入所得": "其他收入",
-    "衣食消费": "其他衣食",
-    "生活缴费": "其他生活缴费",
-    "交通出行": "其他交通",
-    "教育医疗": "其他教育医疗",
-}
-
-# 全局兜底（未命中任何关键词时）
-FALLBACK_TAXONOMY = ("其他", "")
-
-# 合法 一级/二级 组合路径集合（用于校验关键词归属）
-VALID_PATHS = {f"{p}/{s}" for p, subs in FIXED_SUBCATEGORIES.items() for s in subs}
-
-# 关键词行允许的全部 path（含「其他」平路径）
-VALID_KEYWORD_PATHS = VALID_PATHS | {"其他"}
-
-# 旧分类名 -> 新分类名（历史数据库迁移用；全新库不触发）
-CATEGORY_RENAMES: dict[str, str] = {"居住开销": "生活缴费", "文教医疗": "教育医疗"}
+# 首次启动播种的一级分类（从根 seeds/categories.json 读取）
+SEED_PRIMARIES: list[str] = _load_json(_seed_path("categories.json"))  # type: ignore[assignment]
 
 
 @dataclass(frozen=True)
@@ -74,24 +48,6 @@ class KeywordHit:
         return (self.length + bonus, self.length)
 
 
-def _read_lines(path: Path) -> list[str]:
-    """兼容旧 txt —— 根 seeds/ 下都是 JSON，core/seed/ 下可能有 txt 备份。"""
-    if path.suffix == ".json":
-        data = _load_json(path)
-        if isinstance(data, list):
-            return [str(x) for x in data]
-        return []
-    if not path.exists():
-        return []
-    lines = []
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        lines.append(line)
-    return lines
-
-
 @lru_cache(maxsize=1)
 def load_channels() -> set[str]:
     data = _load_json(_seed_path("channels.json"))
@@ -111,22 +67,29 @@ def load_platform_map() -> dict[tuple[str, str], str]:
 
 
 @lru_cache(maxsize=1)
-def load_subcategories() -> dict[str, list[tuple[str, list[str]]]]:
-    """读 subcategories.json，返回 一级 -> [(二级, [关键词])]。
+def load_keywords() -> dict[str, dict[str, list[str]]]:
+    """读 keywords.json：一级 -> 二级 -> 关键词列表。
 
-    「其他」是平路径（无二级），如果 JSON 里 "其他" 存的是关键词列表，对应 ("", [关键词])。
+    默认关键词都放在「未分类」下；用户可自行新建二级并把词挪进去。
     """
-    grouped: dict[str, list[tuple[str, list[str]]]] = {}
-    data = _load_json(_seed_path("subcategories.json"))
+    data = _load_json(_seed_path("keywords.json"))
+    grouped: dict[str, dict[str, list[str]]] = {}
     if not isinstance(data, dict):
         return grouped
-    for primary, value in data.items():
-        if isinstance(value, dict):
-            for secondary, keywords in value.items():
-                grouped.setdefault(primary, []).append((secondary, list(keywords)))
-        elif isinstance(value, list):
-            # 「其他」平路径：直接给关键词列表
-            grouped.setdefault(primary, []).append(("", value))
+    for primary, secondaries in data.items():
+        if isinstance(secondaries, list):
+            # 简化写法：一级 -> [词]，等价于全部放在「未分类」
+            grouped[str(primary)] = {
+                RESERVED_SECONDARY: [str(word) for word in secondaries]
+            }
+            continue
+        if not isinstance(secondaries, dict):
+            continue
+        grouped[str(primary)] = {
+            str(name or RESERVED_SECONDARY): [str(word) for word in words]
+            for name, words in secondaries.items()
+            if isinstance(words, list)
+        }
     return grouped
 
 
@@ -170,7 +133,7 @@ def collect_taxonomy_hits(
     taxonomy: list[tuple[str, list[tuple[str, str]]]],
     channels: set[str],
 ) -> list[KeywordHit]:
-    """扫全部二级关键词（taxonomy = [(path, [(word, origin)])]),返回命中列表。"""
+    """扫全部关键词（taxonomy = [(path, [(word, origin)])])，返回命中列表。"""
     hits: list[KeywordHit] = []
     for path, words in taxonomy:
         for word, origin in words:
@@ -189,19 +152,26 @@ def best_taxonomy_hit(hits: list[KeywordHit]) -> KeywordHit | None:
     return max(hits, key=lambda item: item.score())
 
 
+def _valid(primary: str, secondary: str, categories: set[str]) -> tuple[str, str]:
+    """校验一级是否存在；二级缺省落到该一级的「未分类」桶。"""
+    if not primary or primary not in categories:
+        return (UNCATEGORIZED, "")
+    return (primary, secondary or RESERVED_SECONDARY)
+
+
 def pick_taxonomy(
     text: str,
     taxonomy: list[tuple[str, list[tuple[str, str]]]],
+    categories: set[str],
     mapped_primary: str = "",
     channel_default: str = "",
 ) -> tuple[str, str]:
-    """单层扫描：最长关键词命中决定 (一级, 二级)；未命中走兜底。"""
+    """单层扫描：最长关键词命中决定 (一级, 二级)；未命中走一级 + 未分类。"""
     hits = collect_taxonomy_hits(text, taxonomy, load_channels())
     hit = best_taxonomy_hit(hits)
     if hit:
-        return (hit.primary, hit.secondary)
-    # 关键词没命中：用平台原分类兜底到一级，二级取该一级的「其他X」
+        return _valid(hit.primary, hit.secondary, categories)
     primary = mapped_primary or channel_default
-    if primary and primary in FALLBACK_SECONDARY:
-        return (primary, FALLBACK_SECONDARY[primary])
-    return FALLBACK_TAXONOMY
+    if primary:
+        return _valid(primary, RESERVED_SECONDARY, categories)
+    return (UNCATEGORIZED, "")

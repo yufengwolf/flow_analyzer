@@ -5,16 +5,17 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .database import db_path
-from .models import CategoryKeyword, CategoryRule, FamilyAccount
+from .models import Category, CategoryKeyword, FamilyAccount
 from .taxonomy import SEED
 
 
 def _taxonomy_stamp() -> str:
     parts = []
-    for name in ("categories.json", "channels.json", "platform_map.json", "subcategories.json", "family_accounts.json"):
+    for name in ("categories.json", "keywords.json", "channels.json", "platform_map.json", "family_accounts.json"):
         path = SEED / name
         parts.append(path.read_text(encoding="utf-8") if path.exists() else "")
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
@@ -26,15 +27,20 @@ def applied_backup_path() -> Path:
 
 def current_rules_snapshot(session: Session) -> dict:
     categories = []
-    for rule in session.query(CategoryRule).order_by(CategoryRule.sort, CategoryRule.id).all():
+    for cat in session.query(Category).order_by(Category.sort, Category.id).all():
         words = [
             row.word
             for row in session.query(CategoryKeyword)
-            .filter(CategoryKeyword.category == rule.category)
+            .filter(
+                or_(
+                    CategoryKeyword.category == cat.name,
+                    CategoryKeyword.category.like(f"{cat.name}/%"),
+                )
+            )
             .order_by(CategoryKeyword.sort, CategoryKeyword.id)
             .all()
         ]
-        categories.append({"category": rule.category, "words": words})
+        categories.append({"category": cat.name, "words": words})
     family = [
         row.name for row in session.query(FamilyAccount).order_by(FamilyAccount.name, FamilyAccount.id).all()
     ]
@@ -92,11 +98,11 @@ def apply_if_rules_changed(session: Session) -> dict:
 def force_reclassify(session: Session, progress=None) -> dict:
     from .classify import reclassify_all
     from .seed import seed_defaults
-    from .taxonomy import load_channels, load_platform_map, load_subcategories
+    from .taxonomy import load_channels, load_keywords, load_platform_map
 
     load_channels.cache_clear()
     load_platform_map.cache_clear()
-    load_subcategories.cache_clear()
+    load_keywords.cache_clear()
     seed_defaults(session)
     session.flush()
     updated = reclassify_all(session, progress=progress)

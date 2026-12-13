@@ -94,15 +94,16 @@ export default function SettingsPage() {
   }
 
   const doResetSeeds = async () => {
-    if (!confirm('重建种子数据（关键词、家庭名单）？不影响已有流水。')) return
+    if (!confirm('重建系统关键词和家庭名单？会清空自定义关键词，不影响一级分类和已有流水。')) return
     const { getDB } = await import('@/core/storage')
     const { ensureSeeded } = await import('@/core/seed')
     const db = await getDB()
     db.run('DELETE FROM category_keywords')
     db.run('DELETE FROM family_accounts')
+    db.run(`DELETE FROM app_meta WHERE key = 'seeded_at'`)
     await db.save()
     await ensureSeeded()
-    setMsg('✅ 种子已重置')
+    setMsg('✅ 系统关键词和家庭名单已恢复（一级分类保留）')
     setTimeout(() => setMsg(null), 3000)
   }
 

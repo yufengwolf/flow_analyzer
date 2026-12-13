@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from .models import LedgerEntry
 from .settings import load_settings
+from .taxonomy import UNCATEGORIZED
 
 GRAINS = {"week", "month", "year"}
 
@@ -34,7 +35,7 @@ def _build_for_rows(rows: list[LedgerEntry], grain: str, kind: str, use_sub: boo
         amount = Decimal(row.amount)
         total += amount
         by_period[_bucket(row.occurred_at, grain)] += amount
-        primary = row.category or "其他"
+        primary = row.category or UNCATEGORIZED
         by_category[primary] += amount
         sub = getattr(row, "subcategory", "") or ""
         if sub:
@@ -64,11 +65,13 @@ def _build_for_rows(rows: list[LedgerEntry], grain: str, kind: str, use_sub: boo
     categories: list[dict]
     if use_sub:
         flat: dict[str, Decimal] = {}
-        for primary, children in by_subcategory.items():
-            for sub, value in children.items():
-                flat[f"{primary}/{sub}"] = value
-            if primary not in by_subcategory or not by_subcategory[primary]:
-                flat[primary] = by_category[primary]
+        for primary, value in by_category.items():
+            children = by_subcategory.get(primary) or {}
+            if children:
+                for sub, sub_value in children.items():
+                    flat[f"{primary}/{sub}"] = sub_value
+            else:
+                flat[primary] = value
         categories = as_items(flat)
     else:
         categories = as_items(by_category)

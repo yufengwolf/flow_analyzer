@@ -9,14 +9,37 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
 
 
-class CategoryRule(Base):
-    __tablename__ = "category_rules"
+class AppMeta(Base):
+    """键值标志位（播种状态等），与 web 版 app_meta 表保持一致。"""
+
+    __tablename__ = "app_meta"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")
+
+
+class Category(Base):
+    """一级分类。首次启动播种 7 个系统分类，之后完全由用户增删改。"""
+
+    __tablename__ = "categories"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    category: Mapped[str] = mapped_column(String(40))
-    keywords: Mapped[str] = mapped_column(String(2000))
+    name: Mapped[str] = mapped_column(String(40), unique=True)
     sort: Mapped[int] = mapped_column(default=0)
     origin: Mapped[str] = mapped_column(String(20), default="system")
+
+
+class Subcategory(Base):
+    """二级分类。默认不预置，由用户自行添加；「未分类」为隐式保留桶，不入表。"""
+
+    __tablename__ = "subcategories"
+    __table_args__ = (UniqueConstraint("primary_name", "name", name="uq_subcategory"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    primary_name: Mapped[str] = mapped_column(String(40), index=True)
+    name: Mapped[str] = mapped_column(String(40))
+    sort: Mapped[int] = mapped_column(default=0)
+    origin: Mapped[str] = mapped_column(String(20), default="user")
 
 
 class CategoryKeyword(Base):
@@ -63,7 +86,7 @@ class LedgerEntry(Base):
     counterparty: Mapped[str] = mapped_column(String(200), default="")
     description: Mapped[str] = mapped_column(String(500), default="")
     raw_category: Mapped[str] = mapped_column(String(80), default="")
-    category: Mapped[str] = mapped_column(String(40), default="其他", index=True)
+    category: Mapped[str] = mapped_column(String(40), default="未分类", index=True)
     subcategory: Mapped[str] = mapped_column(String(40), default="")
     payment_method: Mapped[str] = mapped_column(String(80), default="")
     status: Mapped[str] = mapped_column(String(80), default="")

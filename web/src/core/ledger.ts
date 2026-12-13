@@ -18,8 +18,9 @@ export interface GroupItem {
   counterparty: string
   last_time: string
   source: string
-  direction: string
-  total: number
+  income: number
+  expense: number
+  transfer: number
   category: string
   raw_category: string
   owner: string
@@ -66,7 +67,7 @@ export async function listGroups(f?: ListFilter, sortBy: 'time' | 'amount' = 'ti
   )
   const total = Number((countRows[0] as any)?.c ?? 0)
 
-  const orderExpr = sortBy === 'amount' ? 'total' : 'last_time'
+  const orderExpr = sortBy === 'amount' ? '(income + expense + transfer)' : 'last_time'
   const orderDir = dir === 'desc' ? 'DESC' : 'ASC'
   const offset = (page - 1) * pageSize
 
@@ -74,8 +75,9 @@ export async function listGroups(f?: ListFilter, sortBy: 'time' | 'amount' = 'ti
     `SELECT counterparty,
             MAX(occurred_at) as last_time,
             MAX(source) as source,
-            MAX(direction) as direction,
-            SUM(amount) as total,
+            SUM(CASE WHEN direction = 'income'   THEN amount ELSE 0 END) as income,
+            SUM(CASE WHEN direction = 'expense'  THEN amount ELSE 0 END) as expense,
+            SUM(CASE WHEN direction = 'transfer' THEN amount ELSE 0 END) as transfer,
             MAX(category) as category,
             MAX(raw_category) as raw_category,
             MAX(owner) as owner,
