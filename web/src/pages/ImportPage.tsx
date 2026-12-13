@@ -7,6 +7,7 @@ import { classifyRows } from '@/core/classify'
 import { reconcileRefunds } from '@/core/refunds'
 import type { ParsedRow } from '@/core/parsers/detect'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
+import { useI18n } from '@/i18n'
 
 interface PreviewRow {
   row: ParsedRow
@@ -27,6 +28,7 @@ interface FileState {
 }
 
 export default function ImportPage() {
+  const { t } = useI18n()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const dirInputRef = useRef<HTMLInputElement>(null)
   const [files, setFiles] = useState<FileState[]>([])
@@ -61,7 +63,7 @@ export default function ImportPage() {
     const skippedPlaceholder: FileState[] = skippedCount > 0 ? [{
       file: new File([], ''), label: `（已忽略 ${skippedCount} 个非账单文件）`, path: '',
       status: 'error', source: '', sourceLabel: '', rows: [], skippedByFilter: true,
-      message: '临时文件 / 说明文档等，未参与导入',
+      message: t("临时文件 / 说明文档等，未参与导入"),
     }] : []
 
     const baseIdx = files.length
@@ -189,16 +191,16 @@ export default function ImportPage() {
   const allReady = readyCount > 0 && !stillWorking
 
   return (
-    <div className="p-6 max-w-6xl">
-      <h1 className="text-2xl font-bold mb-1">📥 导入账单</h1>
-      <p className="text-muted mb-6">支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv），可自动识别平台。可单文件多选，也可直接选文件夹批量导入。</p>
+    <div className="px-[5%] py-6">
+      <h1 className="text-2xl font-bold mb-1">{t("📥 导入账单")}</h1>
+      <p className="text-muted mb-6">{t("支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv），可自动识别平台。可单文件多选，也可直接选文件夹批量导入。")}</p>
 
       {/* 归属人 */}
       <div className="card mb-6">
         <div className="flex items-center gap-4 flex-wrap">
           <div className="flex items-center gap-2 text-sm text-muted">
             <User size={16} />
-            <span>归属人</span>
+            <span>{t("归属人")}</span>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             {owners.map(o => (
@@ -207,7 +209,7 @@ export default function ImportPage() {
                 type="button"
                 onClick={() => setOwner(o)}
                 className={`px-3 py-1 rounded-full text-xs border transition-colors ${
-                  owner === o ? 'bg-accent text-[#0f1218] border-accent' : 'bg-bg3 border-rule hover:border-accent'
+                  owner === o ? 'bg-accent on-accent border-accent' : 'bg-bg3 border-rule hover:border-accent'
                 }`}
               >{o}</button>
             ))}
@@ -215,14 +217,14 @@ export default function ImportPage() {
               type="text"
               value={owner}
               onChange={e => setOwner(e.target.value)}
-              placeholder="或输入新归属人，如 爸爸 / 妈妈"
+              placeholder={t("或输入新归属人")}
               className="min-w-[200px]"
             />
           </div>
         </div>
         {owner && (
           <div className="mt-3 text-xs text-accent">
-            本次导入的全部账单将归属到 <strong>{owner}</strong>（留空=不归属人）
+            {t("本次导入的全部账单将归属到")} <strong>{owner}</strong>{t("（留空=不归属人）")}
           </div>
         )}
       </div>
@@ -230,7 +232,7 @@ export default function ImportPage() {
       {/* 文件选择 */}
       <div className="card mb-6">
         <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
-          <div className="text-sm font-semibold">选择账单文件</div>
+          <div className="text-sm font-semibold">{t("选择账单文件")}</div>
           <div className="flex gap-2">
             <input
               ref={fileInputRef}
@@ -246,10 +248,10 @@ export default function ImportPage() {
               className="hidden"
             />
             <button className="btn" onClick={() => dirInputRef.current?.click()}>
-              <FolderOpen size={14} /> 选择文件夹
+              <FolderOpen size={14} /> {t("选择文件夹")}
             </button>
             <button className="btn-primary btn" onClick={() => fileInputRef.current?.click()}>
-              <Upload size={14} /> 选择文件
+              <Upload size={14} /> {t("选择文件")}
             </button>
           </div>
         </div>
@@ -261,8 +263,8 @@ export default function ImportPage() {
             onClick={() => fileInputRef.current?.click()}
           >
             <Upload size={32} className="mx-auto mb-3 opacity-50" />
-            <div>点击选择文件，或拖拽到此处</div>
-            <div className="text-xs mt-2 opacity-70">支持 .xlsx / .xlsm / .csv，可多选</div>
+            <div>{t("点击选择文件，或拖拽到此处")}</div>
+            <div className="text-xs mt-2 opacity-70">{t("支持 .xlsx / .xlsm / .csv，可多选")}</div>
           </div>
         ) : (
           <div className="space-y-2">
@@ -281,10 +283,10 @@ export default function ImportPage() {
                   <div className="truncate text-sm">{f.label}</div>
                   {f.path && <div className="text-[11px] text-muted truncate" title={f.path}>{f.path}</div>}
                   <div className="text-xs flex items-center gap-2 mt-0.5">
-                    {f.status === 'parsing' && <span className="text-muted flex items-center gap-1"><Search size={12} className="animate-pulse" /> 解析中...</span>}
+                    {f.status === 'parsing' && <span className="text-muted flex items-center gap-1"><Search size={12} className="animate-pulse" /> {t("解析中...")}</span>}
                     {f.status === 'ready' && <><span className="text-accent">✓ {f.sourceLabel}</span><span className="text-muted">· {f.rows.length} 行</span></>}
                     {f.status === 'error' && <span className="text-accent2 flex items-center gap-1"><AlertCircle size={12} /> {f.message}</span>}
-                    {f.status === 'pending' && <span className="text-muted">等待中</span>}
+                    {f.status === 'pending' && <span className="text-muted">{t("等待中")}</span>}
                   </div>
                 </div>
                 {!f.skippedByFilter && (
@@ -307,7 +309,7 @@ export default function ImportPage() {
             <div className="text-sm font-semibold">
               预览「{activeFile?.label}」
               <span className="ml-2 text-xs font-normal text-muted">
-                共 {preview.length} 行 · 重复 {preview.filter(p => p.duplicate).length} 行
+                {t("共 {total} 行 · 重复 {dup} 行", { total: preview.length, dup: preview.filter(p => p.duplicate).length })}
               </span>
             </div>
           </div>
@@ -315,13 +317,13 @@ export default function ImportPage() {
             <table>
               <thead>
                 <tr>
-                  <th className="w-[120px]">时间</th>
-                  <th className="w-[80px]">方向</th>
-                  <th className="w-[90px] text-right">金额</th>
-                  <th>对方</th>
-                  <th>说明</th>
-                  <th className="w-[110px]">分类</th>
-                  <th className="w-[60px]">平台</th>
+                  <th className="w-[120px]">{t("时间")}</th>
+                  <th className="w-[80px]">{t("方向")}</th>
+                  <th className="w-[90px] text-right">{t("金额")}</th>
+                  <th>{t("对方")}</th>
+                  <th>{t("说明")}</th>
+                  <th className="w-[110px]">{t("分类")}</th>
+                  <th className="w-[60px]">{t("平台")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -334,7 +336,7 @@ export default function ImportPage() {
                     <td className="truncate max-w-[200px]" title={p.row.description}>{p.row.description || '-'}</td>
                     <td className="text-xs">
                       {p.row.subcategory ? `${p.row.category}/${p.row.subcategory}` : p.row.category}
-                      {p.duplicate && <span className="ml-1 text-xs text-muted">(重)</span>}
+                      {p.duplicate && <span className="ml-1 text-xs text-muted">{t("(重)")}</span>}
                     </td>
                     <td className="text-xs">{p.row.source}</td>
                   </tr>
@@ -342,7 +344,7 @@ export default function ImportPage() {
               </tbody>
             </table>
             {preview.length > 500 && (
-              <div className="text-center text-xs text-muted py-2">仅显示前 500 行</div>
+              <div className="text-center text-xs text-muted py-2">{t("仅显示前 500 行")}</div>
             )}
           </div>
         </div>
@@ -358,13 +360,13 @@ export default function ImportPage() {
             className="btn"
             onClick={() => { setFiles([]); setPreview([]); setLastResult(null) }}
             disabled={!files.length}
-          >清空</button>
+          >{t("清空")}</button>
           <button
             className="btn-primary btn flex items-center gap-2"
             disabled={!allReady || importing}
             onClick={confirmImport}
           >
-            <Check size={14} /> {importing ? '导入中...' : `确认导入 (${files.filter(f => f.status === 'ready').length})`}
+            <Check size={14} /> {importing ? t("导入中...") : t("确认导入 ({count})", { count: files.filter(f => f.status === 'ready').length })}
           </button>
         </div>
       </div>

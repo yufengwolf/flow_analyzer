@@ -119,11 +119,17 @@ export async function ensureSeeded(): Promise<void> {
     [RESERVED_SECONDARY],
   )
 
-  // 5. 家庭名单（仅首次）
+  // 5. 家庭名单（仅首次）：种子已清空，不再预置「爸爸 / 妈妈」
   if (firstRun) {
     for (const name of seeds.familyAccounts) {
       db.run('INSERT OR IGNORE INTO family_accounts(name) VALUES (?)', [name])
     }
+  }
+
+  // 5.5 一次性迁移：移除老版本预置的默认成员；之后用户自己添加的同名成员不再被清理
+  if (!meta('family_defaults_removed_v1')) {
+    db.run(`DELETE FROM family_accounts WHERE name IN ('爸爸', '妈妈')`)
+    setMeta('family_defaults_removed_v1', new Date().toISOString())
   }
 
   if (firstRun) setMeta('seeded_at', new Date().toISOString())
