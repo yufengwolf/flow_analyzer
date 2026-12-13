@@ -15,7 +15,7 @@ from .taxonomy import SEED
 
 def _taxonomy_stamp() -> str:
     parts = []
-    for name in ("keywords.json", "channels.json", "platform_map.json", "family_accounts.json"):
+    for name in ("keywords.json", "channels.json", "family_accounts.json"):
         path = SEED / name
         parts.append(path.read_text(encoding="utf-8") if path.exists() else "")
     return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
@@ -98,10 +98,9 @@ def apply_if_rules_changed(session: Session) -> dict:
 def force_reclassify(session: Session, progress=None) -> dict:
     from .classify import reclassify_all
     from .seed import seed_defaults
-    from .taxonomy import load_channels, load_keywords, load_platform_map
+    from .taxonomy import load_channels, load_keywords
 
     load_channels.cache_clear()
-    load_platform_map.cache_clear()
     load_keywords.cache_clear()
     seed_defaults(session)
     session.flush()

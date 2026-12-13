@@ -7,13 +7,7 @@ from sqlalchemy.orm import Session
 
 from .models import Category, CategoryKeyword, FamilyAccount, LedgerEntry, Subcategory
 from .parsers.base import ParsedRow, cross_platform_duplicate, map_direction, should_ignore
-from .taxonomy import (
-    RESERVED_SECONDARY,
-    infer_channel_default,
-    keyword_text,
-    map_platform_category,
-    pick_taxonomy,
-)
+from .taxonomy import RESERVED_SECONDARY, keyword_text, pick_taxonomy
 
 
 def load_categories(session: Session) -> set[str]:
@@ -86,15 +80,8 @@ def classify_row(
     note = ""
     if isinstance(row.raw, dict):
         note = str(row.raw.get("备注") or "")
-    text = keyword_text(row.counterparty, row.description, note)
-    mapped = map_platform_category(row.source, row.raw_category)
-    primary, secondary = pick_taxonomy(
-        text,
-        taxonomy,
-        categories,
-        mapped_primary=mapped,
-        channel_default=infer_channel_default(text),
-    )
+    text = keyword_text(row.counterparty, row.description, f"{note}_{row.raw_category}")
+    primary, secondary = pick_taxonomy(text, taxonomy, categories)
     row.category = primary
     row.subcategory = secondary
     return row

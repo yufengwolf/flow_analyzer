@@ -53,18 +53,6 @@ def load_channels() -> set[str]:
 
 
 @lru_cache(maxsize=1)
-def load_platform_map() -> dict[tuple[str, str], str]:
-    data = _load_json(_seed_path("platform_map.json"))
-    mapping: dict[tuple[str, str], str] = {}
-    if isinstance(data, dict):
-        for source, raw_map in data.items():
-            if isinstance(raw_map, dict):
-                for raw, category in raw_map.items():
-                    mapping[(source, raw)] = category
-    return mapping
-
-
-@lru_cache(maxsize=1)
 def load_keywords() -> dict[str, dict[str, list[str]]]:
     """读 keywords.json：一级 -> 二级 -> 关键词列表。
 
@@ -89,37 +77,6 @@ def load_keywords() -> dict[str, dict[str, list[str]]]:
             if isinstance(words, list)
         }
     return grouped
-
-
-CHANNEL_FALLBACKS = {
-    "拼多多": "衣食消费",
-    "淘宝闪购": "衣食消费",
-    "淘宝": "衣食消费",
-    "天猫": "衣食消费",
-    "闲鱼": "资债杂项",
-    "京东商城": "衣食消费",
-    "京东": "衣食消费",
-    "美团": "衣食消费",
-    "饿了么": "衣食消费",
-    "大众点评": "衣食消费",
-}
-
-
-def infer_channel_default(text: str) -> str:
-    best = ""
-    best_len = 0
-    for name, category in CHANNEL_FALLBACKS.items():
-        if name and name in text and len(name) >= best_len:
-            best = category
-            best_len = len(name)
-    return best
-
-
-def map_platform_category(source: str, raw_category: str) -> str:
-    raw = (raw_category or "").strip()
-    if not source or not raw:
-        return ""
-    return load_platform_map().get((source, raw), "")
 
 
 def keyword_text(counterparty: str, description: str, extra: str = "") -> str:
@@ -168,15 +125,10 @@ def pick_taxonomy(
     text: str,
     taxonomy: list[tuple[str, list[tuple[str, str]]]],
     categories: set[str],
-    mapped_primary: str = "",
-    channel_default: str = "",
 ) -> tuple[str, str]:
-    """单层扫描：最长关键词命中决定 (一级, 二级)；未命中走一级 + 未分类。"""
+    """单层扫描：最长关键词命中决定 (一级, 二级)；未命中归兜底一级。"""
     hits = collect_taxonomy_hits(text, taxonomy, load_channels())
     hit = best_taxonomy_hit(hits)
     if hit:
         return _valid(hit.primary, hit.secondary, categories)
-    primary = mapped_primary or channel_default
-    if primary:
-        return _valid(primary, RESERVED_SECONDARY, categories)
     return _fallback(categories)

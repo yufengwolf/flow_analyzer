@@ -1,6 +1,6 @@
 // 分类引擎 —— 等价 Python core/classify.py
 // 规则来源：数据库 category_keywords / family_accounts（规则页维护的就是这两张表）
-// 平台映射、渠道仍来自 seeds/*.json（固定体系，不需要用户维护）
+// 分类唯一来源：数据库里的关键词 + seeds/keywords.json（平台原分类已并入关键词）
 
 import type { ParsedRow } from './parsers/detect'
 import { shouldIgnore } from './parsers/spec'
@@ -20,7 +20,6 @@ export interface Rules {
   family: Set<string>
   channels: Set<string>
   categories: Set<string>
-  platformMap: Record<string, Record<string, string>>
 }
 
 export interface ClassifyInput {
@@ -55,7 +54,6 @@ export async function loadRules(): Promise<Rules> {
     family: new Set(fam.map(r => r.name).filter(Boolean)),
     channels: seeds.channels,
     categories: new Set(cats.map(r => r.name)),
-    platformMap: seeds.platformMap,
   }
 }
 
@@ -76,8 +74,6 @@ function score(h: KeywordHit): number {
 function pickTaxonomy(
   text: string,
   rules: Rules,
-  mappedPrimary = '',
-  channelDefault = '',
 ): { primary: string; secondary: string } {
   const valid = (primary: string, secondary: string) => {
     if (!primary || !rules.categories.has(primary)) return fallback(rules)
@@ -96,9 +92,6 @@ function pickTaxonomy(
     if (idx >= 0) return valid(best.path.slice(0, idx), best.path.slice(idx + 1))
     return valid(best.path, RESERVED_SECONDARY)
   }
-  // 兜底：平台原分类 / 渠道默认 → 一级，二级为「未分类」
-  const primary = mappedPrimary || channelDefault
-  if (primary) return valid(primary, RESERVED_SECONDARY)
   return fallback(rules)
 }
 
@@ -109,14 +102,6 @@ function fallback(rules: Rules): { primary: string; secondary: string } {
   }
   return { primary: UNCATEGORIZED, secondary: '' }
 }
-
-// 与 Python core/taxonomy.py 的 CHANNEL_FALLBACKS 保持一致
-const CHANNEL_FALLBACKS: [string, string][] = [
-  ['拼多多', '衣食消费'], ['淘宝闪购', '衣食消费'], ['淘宝', '衣食消费'],
-  ['天猫', '衣食消费'], ['闲鱼', '资债杂项'], ['京东商城', '衣食消费'],
-  ['京东', '衣食消费'], ['美团', '衣食消费'], ['饿了么', '衣食消费'],
-  ['大众点评', '衣食消费'],
-]
 
 /** 单条分类 —— 等价 Python classify_row */
 export function classifyRow(row: ParsedRow, rules: Rules): ParsedRow {
@@ -135,13 +120,9 @@ export function classifyRow(row: ParsedRow, rules: Rules): ParsedRow {
     return row
   }
 
-  // 3. 平台原分类兜底
-  const mappedPrimary = rules.platformMap[row.source]?.[row.raw_category] ?? ''
-  const channelDefault = CHANNEL_FALLBACKS.find(([k]) => (row.counterparty || '').includes(k))?.[1] ?? ''
-
-  // 4. 关键词扫描
+  // 3. 关键词扫描（文本含平台原分类，平台词已并入关键词表）
   const text = `${row.counterparty}_${row.description}_${row.raw_category}`
-  const { primary, secondary } = pickTaxonomy(text, rules, mappedPrimary, channelDefault)
+  const { primary, secondary } = pickTaxonomy(text, rules)
 
   row.category = primary
   row.subcategory = secondary

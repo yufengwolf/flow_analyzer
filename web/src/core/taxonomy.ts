@@ -4,7 +4,6 @@
 interface Seeds {
   // 一级 -> 二级 -> 关键词；默认关键词都在「未分类」下，键顺序即一级显示顺序
   keywords: Record<string, Record<string, string[]> | string[]>
-  platformMap: Record<string, Record<string, string>>
   channels: Set<string>
   familyAccounts: string[]
 }
@@ -13,15 +12,13 @@ let _cached: Seeds | null = null
 
 export async function loadSeeds(): Promise<Seeds> {
   if (_cached) return _cached
-  const [kws, pmap, chans, fams] = await Promise.all([
+  const [kws, chans, fams] = await Promise.all([
     fetch('/seeds/keywords.json').then(r => r.json()),
-    fetch('/seeds/platform_map.json').then(r => r.json()),
     fetch('/seeds/channels.json').then(r => r.json()),
     fetch('/seeds/family_accounts.json').then(r => r.json()),
   ])
   _cached = {
     keywords: kws as Record<string, Record<string, string[]> | string[]>,
-    platformMap: pmap as Record<string, Record<string, string>>,
     channels: new Set(chans as string[]),
     familyAccounts: fams as string[],
   }

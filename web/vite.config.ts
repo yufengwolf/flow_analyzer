@@ -11,7 +11,7 @@ const seedsPlugin = () => ({
     const dst = resolve(__dirname, 'public', 'seeds')
     if (existsSync(src)) {
       mkdirSync(dst, { recursive: true })
-      for (const f of ['keywords.json', 'platform_map.json', 'channels.json', 'family_accounts.json']) {
+      for (const f of ['keywords.json', 'channels.json', 'family_accounts.json']) {
         const from = resolve(src, f)
         if (existsSync(from)) cpSync(from, resolve(dst, f))
       }
