@@ -11,6 +11,16 @@
   --rule: #2a2f3e;
   --accent: #00d4aa;
   --accent2: #ff6b9d;
+
+  /* 共享侧栏 rail.css 依赖的宿主设计令牌（与本站配色保持一致） */
+  --surface: rgba(255, 255, 255, 0.04);
+  --surface-hover: rgba(255, 255, 255, 0.08);
+  --border: var(--rule);
+  --border-strong: #3a4050;
+  --text: var(--ink);
+  --text-soft: var(--muted);
+  --grad: linear-gradient(120deg, #00d4aa 0%, #5da9ff 100%);
+  --font-display: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
 }
 
 html, body, #root { height: 100%; }

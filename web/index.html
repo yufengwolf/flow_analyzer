@@ -1,10 +1,29 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Flow Analyzer · 家庭账单分析</title>
+    <!-- 共享侧栏：单一来源在 yufeng 仓库；异步加载，不阻塞首屏与 DOMContentLoaded -->
+    <!-- 关键布局内联：侧栏宽度 + body 留白，避免远程 CSS 到达后布局跳动 -->
+    <style>
+      :root { --rail-w: 244px; }
+      body { padding-left: var(--rail-w); }
+      body.rail-collapsed { --rail-w: 74px; }
+      @media (max-width: 860px) { body { padding-left: 0; } }
+    </style>
+    <link rel="preload" as="style" href="https://yufeng-8x3.pages.dev/rail.css" onload="this.onload=null;this.rel='stylesheet'">
+    <noscript><link rel="stylesheet" href="https://yufeng-8x3.pages.dev/rail.css"></noscript>
+    <script>
+      (function () {
+        var s = document.createElement("script");
+        s.src = "https://yufeng-8x3.pages.dev/rail.js";
+        s.setAttribute("data-current", "flow-analyzer");
+        s.async = true;
+        document.head.appendChild(s);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
