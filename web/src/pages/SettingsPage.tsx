@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Download, Upload, Trash2, Info, Database } from 'lucide-react'
+import { Download, Upload, Trash2, Info, Database, ChevronDown, ChevronRight, FileText, User } from 'lucide-react'
 import { getDB, inspectDatabaseBytes, replaceDatabase, resetAllData, type DatabaseInfo } from '@/core/storage'
 import { buildSnapshot, parseSnapshot } from '@/core/databaseSnapshot'
-import { countEntries, listBatches } from '@/core/ledger'
+import { countEntries, listBatches, listEntriesByBatch, deleteBatch } from '@/core/ledger'
+import type { ImportBatch, LedgerEntry } from '@/core/types'
+import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
 
 function downloadBlob(data: BlobPart, filename: string, type: string) {
@@ -18,6 +20,11 @@ export default function SettingsPage() {
   const { t } = useI18n()
   const [count, setCount] = useState(0)
   const [batchCount, setBatchCount] = useState(0)
+  const [batches, setBatches] = useState<ImportBatch[]>([])
+  const [showBatchDelete, setShowBatchDelete] = useState(false)
+  const [expandedBatch, setExpandedBatch] = useState<number | null>(null)
+  const [batchRows, setBatchRows] = useState<LedgerEntry[]>([])
+  const [batchMsg, setBatchMsg] = useState<string | null>(null)
   const [dbInfo, setDbInfo] = useState<DatabaseInfo | null>(null)
   const [snapshotMsg, setSnapshotMsg] = useState<string | null>(null)
   const [snapshotErrors, setSnapshotErrors] = useState<string[]>([])
@@ -26,6 +33,7 @@ export default function SettingsPage() {
   const refresh = async () => {
     setCount(await countEntries())
     const bs = await listBatches()
+    setBatches(bs)
     setBatchCount(bs.length)
     try {
       const db = await getDB()
@@ -96,6 +104,29 @@ export default function SettingsPage() {
     if (!confirm(t("真的要清空吗？二次确认。"))) return
     await resetAllData()
     location.reload()
+  }
+
+  const toggleBatch = async (id: number) => {
+    if (expandedBatch === id) {
+      setExpandedBatch(null)
+      setBatchRows([])
+      return
+    }
+    setExpandedBatch(id)
+    setBatchRows(await listEntriesByBatch(id))
+  }
+
+  const doDeleteBatch = async (b: ImportBatch) => {
+    const ok = confirm(t("确定删除账单「{name}」？将同时删除它导入的 {n} 条流水，处理记录中仍保留删除痕迹。此操作不可恢复。", {
+      name: b.filename, n: b.inserted,
+    }))
+    if (!ok) return
+    const n = await deleteBatch(b.id)
+    setBatchMsg(t("✅ 已删除账单「{name}」及其 {n} 条流水", { name: b.filename, n }))
+    setExpandedBatch(null)
+    setBatchRows([])
+    await refresh()
+    setTimeout(() => setBatchMsg(null), 5000)
   }
 
   return (
@@ -178,10 +209,91 @@ export default function SettingsPage() {
           {t("会删除本机全部流水、批次、分类规则和处理记录，无法撤销。建议先导出账单数据备份。")}
         </div>
         <div className="flex gap-2 flex-wrap">
+          <button className="btn-danger btn" onClick={() => { setShowBatchDelete(v => !v); setBatchMsg(null) }}>
+            <Trash2 size={14} /> {t("删除指定账单")}
+          </button>
           <button className="btn-danger btn" onClick={doClear}>
             <Trash2 size={14} /> {t("清空所有数据")}
           </button>
         </div>
+
+        {showBatchDelete && (
+          <div className="mt-4 border-t border-rule pt-4">
+            <div className="text-xs text-muted mb-3">
+              {t("选择一份已导入的账单删除：该批次的流水会一起清除，分类规则和家庭成员不受影响。")}
+            </div>
+            {batchMsg && (
+              <div className="mb-3 p-2 rounded-md border border-accent/40 bg-accent/10 text-xs">{batchMsg}</div>
+            )}
+            {batches.length === 0 ? (
+              <div className="text-xs text-muted py-4 text-center">{t("还没有导入过任何文件")}</div>
+            ) : (
+              <div className="space-y-2 max-h-[420px] overflow-auto">
+                {batches.map(b => {
+                  const open = expandedBatch === b.id
+                  return (
+                    <div key={b.id} className="border border-rule rounded-md overflow-hidden">
+                      <div className="flex items-center gap-2 p-2.5 hover:bg-bg3/50 cursor-pointer" onClick={() => toggleBatch(b.id)}>
+                        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                        <FileText size={15} className="text-muted" />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-medium text-sm truncate">{b.filename}</span>
+                            {b.owner && <span className="badge bg-blue/20 text-blue flex items-center gap-1"><User size={10} />{b.owner}</span>}
+                            <span className="badge bg-bg3 text-muted">{b.source}</span>
+                          </div>
+                          <div className="text-xs text-muted mt-1 flex items-center gap-3 flex-wrap">
+                            <span>{formatDateTime(b.created_at)}</span>
+                            <span>{t("入库 {n} 笔", { n: b.inserted })}</span>
+                            {b.skipped > 0 && <span>{t("重复 {n} 笔", { n: b.skipped })}</span>}
+                          </div>
+                        </div>
+                        <button
+                          className="btn-danger btn text-xs px-2 py-1 flex items-center gap-1"
+                          onClick={e => { e.stopPropagation(); doDeleteBatch(b) }}
+                        >
+                          <Trash2 size={12} /> {t("删除批次")}
+                        </button>
+                      </div>
+                      {open && (
+                        <div className="bg-bg3/20 border-t border-rule max-h-[280px] overflow-auto">
+                          {batchRows.length ? (
+                            <table className="text-xs">
+                              <thead>
+                                <tr>
+                                  <th className="w-[110px]">{t("时间")}</th>
+                                  <th className="w-[70px]">{t("方向")}</th>
+                                  <th className="w-[80px] text-right">{t("金额")}</th>
+                                  <th>{t("对方")}</th>
+                                  <th>{t("说明")}</th>
+                                  <th className="w-[100px]">{t("分类")}</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {batchRows.map(r => (
+                                  <tr key={r.id}>
+                                    <td className="text-muted">{formatDateTime(r.occurred_at)}</td>
+                                    <td className={directionColor(r.direction)}>{formatDirection(r.direction)}</td>
+                                    <td className={`text-right font-mono ${directionColor(r.direction)}`}>{formatAmount(r.amount)}</td>
+                                    <td className="truncate max-w-[160px]">{r.counterparty}</td>
+                                    <td className="truncate max-w-[200px]" title={r.description}>{r.description}</td>
+                                    <td>{r.subcategory ? `${r.category}/${r.subcategory}` : r.category}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          ) : (
+                            <div className="text-muted text-xs py-3 px-4">{t("（这批流水全部被重复跳过了）")}</div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )

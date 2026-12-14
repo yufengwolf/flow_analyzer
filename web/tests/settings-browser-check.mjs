@@ -29,9 +29,10 @@ INSERT INTO subcategories (primary_name, name, sort) VALUES ('日常购物', '�
 INSERT INTO category_keywords (category, word) VALUES ('日常购物', '超市');
 INSERT INTO family_accounts (name) VALUES ('自定义家人');
 `
-const rowsSql = `INSERT INTO ledger_entries (occurred_at,amount,direction,source,counterparty,category,owner,fingerprint,raw_json) VALUES
- ('2026-03-01 10:00:00',300,'expense','支付宝','甲商店','日常购物','本人','fp1','{}'),
- ('2026-03-02 10:00:00',200,'expense','支付宝','乙商店','日常购物','本人','fp2','{}');
+const rowsSql = `INSERT INTO import_batches (id, filename, source, owner, created_at, row_count, inserted, skipped) VALUES (1, '测试账单.csv', '支付宝', '本人', '2026-03-01 09:00:00', 2, 2, 0);
+INSERT INTO ledger_entries (occurred_at,amount,direction,source,counterparty,category,owner,fingerprint,import_batch_id,raw_json) VALUES
+ ('2026-03-01 10:00:00',300,'expense','支付宝','甲商店','日常购物','本人','fp1',1,'{}'),
+ ('2026-03-02 10:00:00',200,'expense','支付宝','乙商店','日常购物','本人','fp2',1,'{}');
 `
 function makeDB(file, withRows) {
   const py = `import sqlite3, sys\nc = sqlite3.connect(sys.argv[1])\nc.executescript(${JSON.stringify(schema + (withRows ? rowsSql : ''))})\nc.commit(); c.close()`
@@ -144,8 +145,10 @@ try {
   assert.ok(bodyText.includes('导入账单数据'), '缺少导入账单数据按钮')
   const accept = await evaluate(`[...document.querySelectorAll('input[type=file]')].find(x => x.accept.includes('json'))?.accept || ''`)
   assert.ok(accept === '.json,application/json', `导入应只接受 JSON，实际: ${accept}`)
-  assert.equal(buttons.filter(b => b.includes('清空所有数据')).length, 1, '危险操作应只剩一个清空按钮')
-  assert.ok(buttons.some(b => b.includes('清空所有数据')), '缺少清空所有数据按钮')
+  assert.equal(buttons.filter(b => b.includes('清空所有数据')).length, 1, '清空所有数据按钮应只有一个')
+  assert.ok(buttons.some(b => b.includes('删除指定账单')), '缺少删除指定账单按钮')
+  const navText = await evaluate(`document.querySelector('nav')?.textContent || ''`)
+  assert.ok(!navText.includes('批次'), '批次导航项未移除')
   assert.ok(!bodyText.includes('数据库快照（跨设备迁移）'), '仍显示数据库快照旧标题')
   assert.ok(!bodyText.includes('数据库大小'), '仍显示数据库大小技术统计')
   for (const gone of ['种子数据', '种子最后播种', '从 seeds 重建分类', '重新播种']) {
@@ -175,6 +178,36 @@ try {
   assert.equal(snapshot.summary.family_accounts, 1, '快照未包含家庭成员')
   assert.equal(snapshot.summary.categories, 2, '快照未包含分类')
   assert.ok(snapshot.data_b64?.length > 100, '快照缺少数据体')
+
+  // 2.5 批次页已并入设置页：展开 → 删除指定账单 → 该批流水与批次一起清除，台账留痕
+  assert.ok(await clickText('删除指定账单'), '未找到删除指定账单按钮')
+  assert.ok(await waitFor('document.body.innerText.includes("测试账单.csv")'), '账单列表未展开')
+  const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+  fs.writeFileSync(path.join(TMP, 'settings-batch-delete.png'), Buffer.from(shot.result.data, 'base64'))
+  const beforeBatchDelete = dialogCount
+  const batchDeleteClicked = await evaluate(`(() => {
+    const btn = [...document.querySelectorAll('button')].find(b =>
+      b.textContent.includes('删除批次') && b.parentElement?.textContent.includes('测试账单.csv'));
+    if (!btn) return false; btn.click(); return true;
+  })()`)
+  assert.ok(batchDeleteClicked, '未找到指定账单的删除按钮')
+  for (let i = 0; i < 50 && dialogCount <= beforeBatchDelete; i++) await new Promise(r => setTimeout(r, 100))
+  assert.ok(dialogCount > beforeBatchDelete, '删除指定账单未弹确认')
+  assert.ok(await waitFor(`(() => {
+    const g = [...document.querySelectorAll('.card')].find(c => c.textContent.includes('流水记录'));
+    return g && /流水记录\\s*0/.test(g.textContent);
+  })()`), '删除指定账单后流水未归零')
+  await navigate('/audit')
+  assert.ok(await evaluate(`(() => { const row = document.querySelector('tr[data-group]'); if (!row) return false; row.click(); return true })()`), '处理记录无分组')
+  assert.ok(await waitFor('document.body.innerText.includes("删除批次")'), '删除批次未在处理记录留痕')
+  await navigate('/settings')
+  const batchCountAfter = await evaluate(`(() => {
+    const g = [...document.querySelectorAll('.card')].find(c => c.textContent.includes('导入批次'));
+    return Number((g?.textContent.match(/导入批次\\s*(\\d+)/) || [])[1] ?? -1);
+  })()`)
+  assert.equal(batchCountAfter, 0, '批次记录未清除')
+  assert.ok(await clickText('删除指定账单'), '重新进入设置页后无法展开批次列表')
+  assert.ok(await waitFor('document.body.innerText.includes("还没有导入过任何文件")'), '空批次提示未显示')
 
   // 3. 换成空库 → 导入快照 → 一个文件整体恢复
   await navigate(`/${BLANK}`)
@@ -220,7 +253,8 @@ try {
     return g && /流水记录\\s*0/.test(g.textContent);
   })()`), '清空后流水数不为 0')
 
-  console.log('Settings browser check passed: UI simplified, friendly export, one-file restore, single clear button')
+  console.log('Settings browser check passed: UI simplified, batch delete in danger zone, friendly export, one-file restore, single clear button')
+  console.log('Screenshot:', path.join(TMP, 'settings-batch-delete.png'))
 } finally {
   if (ws) ws.close()
   chrome.kill('SIGKILL')

@@ -50,7 +50,6 @@ const DICT: Record<string, Partial<Record<Lang, string>>> = {
   "恢复": { en: "Restore" },
   "或输入新归属人，如 爸爸 / 妈妈": { en: "Or type a new owner, e.g. Dad / Mom" },
   "扫描": { en: "Scan" },
-  "批次总数": { en: "Total batches" },
   "按当前关键词和家庭名单重新分类全部历史流水": { en: "Reclassify all historical entries with current keywords and family accounts" },
   "按金额": { en: "By amount" },
   "排序": { en: "Sort" },
@@ -85,8 +84,6 @@ const DICT: Record<string, Partial<Record<Lang, string>>> = {
   "白天 vs 晚上": { en: "Day vs night" },
   "笔数": { en: "Count" },
   "等待中": { en: "Pending" },
-  "累计入库": { en: "Total imported" },
-  "累计重复": { en: "Total duplicates" },
   "解析中...": { en: "Parsing..." },
   "说明": { en: "Description" },
   "转账": { en: "Transfer" },
@@ -343,6 +340,12 @@ const DICT: Record<string, Partial<Record<Lang, string>>> = {
   "已删除": { en: "Deleted" },
   "该对方仅显示最近 500 条处理记录": { en: "Only the latest 500 changes are shown for this counterparty" },
   "第 {page} / {pages} 页（共 {total} 位对方）": { en: "Page {page} / {pages} ({total} counterparties)" },
+  "删除指定账单": { en: "Delete a specific bill" },
+  "选择一份已导入的账单删除：该批次的流水会一起清除，分类规则和家庭成员不受影响。": { en: "Choose an imported bill to delete: all entries from that batch are removed too. Categories and family accounts are unaffected." },
+  "确定删除账单「{name}」？将同时删除它导入的 {n} 条流水，处理记录中仍保留删除痕迹。此操作不可恢复。": { en: "Delete bill \"{name}\"? Its {n} imported entries will be removed as well. A deletion record remains in the change log. This cannot be undone." },
+  "✅ 已删除账单「{name}」及其 {n} 条流水": { en: "✅ Bill \"{name}\" and its {n} entries deleted" },
+  "入库 {n} 笔": { en: "Imported {n}" },
+  "重复 {n} 笔": { en: "Duplicates {n}" },
 }
 
 function readLang(): Lang {
