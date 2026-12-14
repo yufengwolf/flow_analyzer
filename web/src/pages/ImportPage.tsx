@@ -194,7 +194,7 @@ export default function ImportPage() {
         if (rr.retried) refundMsg += `，重试独立退款 ${rr.retried} 笔`
       }
     } catch (e) {
-      refundMsg = ' · 退款对账失败（流水已导入，可在设置里重试）'
+      refundMsg = ' · 退款对账失败（流水已导入，可重新导入该账单重试）'
     }
 
     // 刷新 owners

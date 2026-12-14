@@ -142,18 +142,6 @@ export default function SettingsPage() {
     setTimeout(() => setMsg(null), 3000)
   }
 
-  const doReconcileRefunds = async () => {
-    if (!confirm(t("对全部流水做退款对账？\\n\\n只处理「退款成功」且金额大于 0 的行：找到有效原支出则冲减并加备注；原单是「交易关闭」等无效订单则两边忽略；找不到的保留独立退款行（报表从支出净额扣减，绝不计收入）。可重复执行，不会二次扣减。"))) return
-    const { reconcileRefunds } = await import('@/core/refunds')
-    try {
-      const r = await reconcileRefunds()
-      setMsg(`✅ 退款对账完成：扫描 ${r.scanned} 笔 · 冲减 ${r.paired} 笔 ¥${r.totalDeducted.toFixed(2)} · 无效原单忽略 ${r.ignored} 笔 · 独立退款 ${r.unmatched} 笔 · 重试独立退款 ${r.retried} 笔 · 已处理跳过 ${r.alreadyApplied} 笔`)
-      setTimeout(() => setMsg(null), 5000)
-    } catch (e: any) {
-      alert('❌ 退款对账失败：' + (e?.message ?? e))
-    }
-  }
-
   const doRebuildTaxonomy = async () => {
     if (
       !confirm(
@@ -255,19 +243,6 @@ export default function SettingsPage() {
             </ul>
           </div>
         )}
-      </div>
-
-      {/* 退款对账 */}
-      <div className="card mb-4">
-        <div className="font-semibold mb-3">{t("退款对账")}</div>
-        <div className="text-xs text-muted mb-4">
-          支付宝/微信把退款记成独立的「不计收支 + 退款成功」行。点此把这些退款与原支出配对：
-          能配对的直接冲减那笔支出金额并备注，配对不到的保留为独立退款行，报表按净支出 = 支出 − 退款 计算。
-          退款绝不计入收入。导入新账单时会自动执行；历史数据可手动执行一次。
-        </div>
-        <button className="btn-primary btn" onClick={doReconcileRefunds}>
-          <RefreshCw size={14} /> {t("重新对账全部流水的退款")}
-        </button>
       </div>
 
       {/* 种子管理 */}
