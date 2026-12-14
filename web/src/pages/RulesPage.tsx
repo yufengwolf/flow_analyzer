@@ -8,7 +8,7 @@ import {
 } from '@/core/ledger'
 import type { ImportBatch, LedgerEntry } from '@/core/types'
 import { getDB, inspectDatabaseBytes, replaceDatabase, resetAllData, type DatabaseInfo } from '@/core/storage'
-import { buildSnapshot, parseSnapshot } from '@/core/databaseSnapshot'
+import { buildSnapshotZip, parseSnapshotFile } from '@/core/databaseSnapshot'
 import {
   listCategories, listSubcategories, addCategory, renameCategory, deleteCategory,
   addSubcategory, renameSubcategory, deleteSubcategory,
@@ -237,7 +237,7 @@ export default function RulesPage() {
       const db = await getDB()
       const bytes = db.db.export()
       const info = await inspectDatabaseBytes(bytes)
-      const payload = buildSnapshot(bytes, {
+      const payload = await buildSnapshotZip(bytes, {
         entries: info.entries,
         batches: info.batches,
         categories: info.categories,
@@ -245,7 +245,7 @@ export default function RulesPage() {
         keywords: info.keywords,
         family_accounts: info.familyAccounts,
       })
-      downloadBlob(JSON.stringify(payload), `账单数据-${dateTag()}.json`, 'application/json')
+      downloadBlob(payload, `账单数据-${dateTag()}.zip`, 'application/zip')
       setSnapshotMsg(t("✅ 账单数据已导出：{n} 笔流水及全部分类规则，传到另一台设备导入即可", { n: info.entries }))
       setTimeout(() => setSnapshotMsg(null), 5000)
     } catch (e: any) {
@@ -257,7 +257,7 @@ export default function RulesPage() {
     setSnapshotMsg(null)
     setSnapshotErrors([])
     try {
-      const bytes = parseSnapshot(await file.text()).bytes
+      const bytes = (await parseSnapshotFile(file)).bytes
       const info = await inspectDatabaseBytes(bytes)
       const ok = confirm(t("导入会覆盖当前设备上的全部账单数据（当前 {n} 笔流水），替换为文件中的 {m} 笔流水及分类规则，确定继续？", {
         n: count, m: info.entries,
@@ -582,7 +582,7 @@ export default function RulesPage() {
           <div className="font-semibold">{t("导入 / 导出账单数据")}</div>
         </div>
         <div className="text-xs text-muted mb-4">
-          {t("数据保存在本机浏览器。导出的一个文件同时包含账单数据（流水、导入批次）和分类配置（一级 / 二级分类、关键词、家庭名单），也包含每条处理记录；在另一台设备或手机浏览器打开本站导入这个文件，即可全部恢复，不用逐个重新导入账单或重配规则。")}
+          {t("导出为 ZIP 压缩包（自动压缩，体积更小），导入时自动解压；一个文件包含流水、批次、分类、关键词、家庭名单和处理记录。在另一台设备或手机浏览器打开本站导入即可全部恢复。")}
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs mb-4">
           <div className="bg-bg3 rounded px-2 py-1.5">{t("流水")} <strong className="text-ink">{dbInfo?.entries ?? count}</strong></div>
@@ -598,7 +598,7 @@ export default function RulesPage() {
             <Upload size={14} /> {restoring ? t("导入中...") : t("导入账单数据")}
             <input
               type="file"
-              accept=".json,application/json"
+              accept=".zip,.json,application/zip,application/json"
               className="hidden"
               disabled={restoring}
               onChange={e => {

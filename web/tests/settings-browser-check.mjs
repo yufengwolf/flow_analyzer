@@ -143,8 +143,8 @@ try {
   assert.ok(buttons.some(b => b.includes('导出账单数据')), '缺少导出账单数据按钮')
   const bodyText = await evaluate('document.body.innerText')
   assert.ok(bodyText.includes('导入账单数据'), '缺少导入账单数据按钮')
-  const accept = await evaluate(`[...document.querySelectorAll('input[type=file]')].find(x => x.accept.includes('json'))?.accept || ''`)
-  assert.ok(accept === '.json,application/json', `导入应只接受 JSON，实际: ${accept}`)
+  const accept = await evaluate(`[...document.querySelectorAll('input[type=file]')].find(x => x.accept.includes('.zip'))?.accept || ''`)
+  assert.ok(accept.includes('.zip') && accept.includes('.json'), `导入应接受 ZIP 与旧 JSON，实际: ${accept}`)
   assert.equal(buttons.filter(b => b.includes('清空所有数据')).length, 1, '清空所有数据按钮应只有一个')
   assert.ok(buttons.some(b => b.includes('删除指定账单')), '缺少删除指定账单按钮')
   const navText = await evaluate(`document.querySelector('nav')?.textContent || ''`)
@@ -158,7 +158,7 @@ try {
   for (const gone of ['种子数据', '种子最后播种', '从 seeds 重建分类', '重新播种']) {
     assert.ok(!bodyText.includes(gone), `仍显示种子区块内容: ${gone}`)
   }
-  assert.ok(bodyText.includes('导出的一个文件同时包含账单数据'), '迁移说明未强调账单数据+分类配置')
+  assert.ok(bodyText.includes('导出为 ZIP 压缩包'), '迁移说明未强调 ZIP 压缩包')
   assert.ok(bodyText.includes('家庭名单'), '迁移说明未提到家庭名单')
 
   // 2. 导出：单个 JSON，文件名用户友好，内容含流水/分类/家庭名单
@@ -174,15 +174,30 @@ try {
   assert.ok(await clickText('导出账单数据'), '未找到导出按钮')
   assert.ok(await waitFor('!!window.__download'), '导出未触发下载')
   const dlName = await evaluate('window.__download?.name')
-  assert.ok(/^账单数据-\d{4}-\d{2}-\d{2}\.json$/.test(dlName), `导出文件名不友好: ${dlName}`)
-  const snapshotText = await evaluate(`(async () => { const r = await fetch(window.__download.href); return await r.text() })()`)
-  const snapshot = JSON.parse(snapshotText)
-  assert.equal(snapshot.app, 'flow-analyzer')
-  assert.equal(snapshot.kind, 'database-snapshot')
-  assert.equal(snapshot.summary.entries, 2)
-  assert.equal(snapshot.summary.family_accounts, 1, '快照未包含家庭成员')
-  assert.equal(snapshot.summary.categories, 2, '快照未包含分类')
-  assert.ok(snapshot.data_b64?.length > 100, '快照缺少数据体')
+  assert.ok(/^账单数据-\d{4}-\d{2}-\d{2}\.zip$/.test(dlName), `导出文件名不友好: ${dlName}`)
+  const zipB64 = await evaluate(`(async () => {
+    const r = await fetch(window.__download.href);
+    const buf = new Uint8Array(await r.arrayBuffer());
+    let s = ''; for (const b of buf) s += String.fromCharCode(b); return btoa(s);
+  })()`)
+  const zipPath = path.join(TMP, 'export.zip')
+  fs.writeFileSync(zipPath, Buffer.from(zipB64, 'base64'))
+  const zipPy = `import zipfile,json,sys,os
+z=zipfile.ZipFile(sys.argv[1])
+m=json.loads(z.read('manifest.json'))
+info=z.getinfo('database.sqlite')
+print(json.dumps({'app':m['app'],'kind':m['kind'],'entries':m['summary'].get('entries'),'family':m['summary'].get('family_accounts'),'categories':m['summary'].get('categories'),'has_db':'database.sqlite' in z.namelist(),'raw':info.file_size,'packed':info.compress_size,'zip_bytes':os.path.getsize(sys.argv[1])}))`
+  const zr = spawnSync('C:/Users/99432/.venv/Scripts/python.exe', ['-c', zipPy, zipPath], { encoding: 'utf8' })
+  assert.equal(zr.status, 0, `读取 ZIP 失败: ${zr.stderr}`)
+  const zipInfo = JSON.parse(zr.stdout)
+  assert.equal(zipInfo.app, 'flow-analyzer')
+  assert.equal(zipInfo.kind, 'database-snapshot')
+  assert.equal(zipInfo.entries, 2)
+  assert.equal(zipInfo.family, 1, '快照未包含家庭成员')
+  assert.equal(zipInfo.categories, 2, '快照未包含分类')
+  assert.ok(zipInfo.has_db, 'ZIP 缺少原始 SQLite 数据')
+  assert.ok(zipInfo.packed < zipInfo.raw, `ZIP 未压缩数据库: ${zipInfo.packed} / ${zipInfo.raw}`)
+  console.log(`ZIP size: ${zipInfo.zip_bytes} bytes (database ${zipInfo.raw} -> ${zipInfo.packed})`)
 
   // 2.5 批次页已并入设置页：展开 → 删除指定账单 → 该批流水与批次一起清除，台账留痕
   assert.ok(await clickText('删除指定账单'), '未找到删除指定账单按钮')
@@ -222,10 +237,11 @@ try {
 
   const beforeDialogs = dialogCount
   const selected = await evaluate(`(() => {
-    const input = [...document.querySelectorAll('input[type=file]')].find(x => x.accept.includes('application/json'));
+    const input = [...document.querySelectorAll('input[type=file]')].find(x => x.accept.includes('.zip'));
     if (!input) return false;
+    const bytes = Uint8Array.from(atob('${zipB64}'), c => c.charCodeAt(0));
     const dt = new DataTransfer();
-    dt.items.add(new File([${JSON.stringify(JSON.stringify(snapshot))}], '账单数据.json', { type: 'application/json' }));
+    dt.items.add(new File([bytes], '账单数据.zip', { type: 'application/zip' }));
     input.files = dt.files;
     input.dispatchEvent(new Event('change', { bubbles: true }));
     return true;

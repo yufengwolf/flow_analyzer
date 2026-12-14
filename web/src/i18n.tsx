@@ -158,6 +158,7 @@ const DICT: Record<string, Partial<Record<Lang, string>>> = {
   "返回选择": { en: "Back" },
   "选一个归属人并导入": { en: "Set owner and import" },
   "导出失败：{msg}": { en: "Export failed: {msg}" },
+  "导出为 ZIP 压缩包（自动压缩，体积更小），导入时自动解压；一个文件包含流水、批次、分类、关键词、家庭名单和处理记录。在另一台设备或手机浏览器打开本站导入即可全部恢复。": { en: "Exports as a compressed ZIP (smaller file) and unpacks automatically on import. One file contains transactions, batches, categories, keywords, family accounts and the change log. Open this site on another device or phone and import it to restore everything." },
   "导入 / 导出账单数据": { en: "Import / export bill data" },
   "数据保存在本机浏览器。导出的一个文件同时包含账单数据（流水、导入批次）和分类配置（一级 / 二级分类、关键词、家庭名单），也包含每条处理记录；在另一台设备或手机浏览器打开本站导入这个文件，即可全部恢复，不用逐个重新导入账单或重配规则。": { en: "Data lives in this browser. The exported file contains both bill data (transactions, import batches) and category settings (primary/secondary categories, keywords, family accounts), plus the change log. Open this site on another device or your phone, import the file, and everything is restored — no need to re-import bills or reconfigure rules." },
   "家庭成员": { en: "Family members" },
