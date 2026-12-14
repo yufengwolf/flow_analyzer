@@ -144,6 +144,28 @@ function schema(): string {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT UNIQUE NOT NULL
     );
+    -- 处理台账：被改过 / 忽略 / 人工标记的流水都留痕，方便回溯真实收支
+    CREATE TABLE IF NOT EXISTS change_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL,
+      action TEXT NOT NULL,
+      entry_id INTEGER,
+      counterparty TEXT DEFAULT '',
+      occurred_at TEXT DEFAULT '',
+      amount REAL,
+      direction_before TEXT DEFAULT '',
+      direction_after TEXT DEFAULT '',
+      amount_before REAL,
+      amount_after REAL,
+      category_before TEXT DEFAULT '',
+      category_after TEXT DEFAULT '',
+      subcategory_before TEXT DEFAULT '',
+      subcategory_after TEXT DEFAULT '',
+      reason TEXT DEFAULT '',
+      detail TEXT DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS idx_change_action ON change_log(action);
+    CREATE INDEX IF NOT EXISTS idx_change_entry  ON change_log(entry_id);
     CREATE TABLE IF NOT EXISTS app_meta (
       key TEXT PRIMARY KEY,
       value TEXT

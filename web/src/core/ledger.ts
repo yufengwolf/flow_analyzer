@@ -2,6 +2,7 @@
 // 供 LedgerPage / SeedPage / ReportPage 共用
 
 import { getDB } from './storage'
+import { logChange } from './audit'
 import type { LedgerEntry, ImportBatch } from './types'
 
 export interface ListFilter {
@@ -104,6 +105,12 @@ export async function listEntriesByGroup(counterparty: string, f?: ListFilter): 
   return db.exec(sql, params) as LedgerEntry[]
 }
 
+export async function getEntry(id: number): Promise<LedgerEntry | null> {
+  const db = await getDB()
+  const rows = db.exec('SELECT * FROM ledger_entries WHERE id = ?', [id]) as LedgerEntry[]
+  return rows[0] ?? null
+}
+
 export async function listOwners(): Promise<string[]> {
   const db = await getDB()
   const rows = db.exec("SELECT DISTINCT owner FROM ledger_entries WHERE owner IS NOT NULL AND owner != '' ORDER BY owner")
@@ -139,6 +146,14 @@ export async function deleteEntries(ids: number[]): Promise<number> {
   if (!ids.length) return 0
   const db = await getDB()
   const placeholders = ids.map(() => '?').join(',')
+  const removed = db.exec(`SELECT * FROM ledger_entries WHERE id IN (${placeholders})`, ids) as LedgerEntry[]
+  for (const e of removed) {
+    logChange(db, {
+      action: 'delete', entry: e,
+      before: { direction: e.direction, amount: Number(e.amount), category: e.category, subcategory: e.subcategory },
+      reason: '手动删除流水',
+    })
+  }
   db.run(`DELETE FROM ledger_entries WHERE id IN (${placeholders})`, ids)
   await db.save()
   return ids.length
@@ -149,6 +164,14 @@ export async function deleteBatch(batchId: number): Promise<number> {
   // 先查这批有多少条
   const count = db.exec('SELECT COUNT(*) as c FROM ledger_entries WHERE import_batch_id = ?', [batchId])
   const n = Number((count[0] as any)?.c ?? 0)
+  const removed = db.exec('SELECT * FROM ledger_entries WHERE import_batch_id = ?', [batchId]) as LedgerEntry[]
+  for (const e of removed) {
+    logChange(db, {
+      action: 'batch_delete', entry: e,
+      before: { direction: e.direction, amount: Number(e.amount), category: e.category, subcategory: e.subcategory },
+      reason: '删除导入批次',
+    })
+  }
   db.run('DELETE FROM ledger_entries WHERE import_batch_id = ?', [batchId])
   db.run('DELETE FROM import_batches WHERE id = ?', [batchId])
   await db.save()
@@ -157,6 +180,14 @@ export async function deleteBatch(batchId: number): Promise<number> {
 
 export async function clearAll(): Promise<void> {
   const db = await getDB()
+  const removed = db.exec('SELECT * FROM ledger_entries') as LedgerEntry[]
+  for (const e of removed) {
+    logChange(db, {
+      action: 'delete', entry: e,
+      before: { direction: e.direction, amount: Number(e.amount), category: e.category, subcategory: e.subcategory },
+      reason: '清空全部流水',
+    })
+  }
   db.run('DELETE FROM ledger_entries')
   db.run('DELETE FROM import_batches')
   await db.save()

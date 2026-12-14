@@ -2,6 +2,7 @@ import { useRef, useState, useCallback } from 'react'
 import { Upload, FolderOpen, User, Search, Check, AlertCircle, FileText, X } from 'lucide-react'
 import { useApp } from '@/store/app'
 import { getDB } from '@/core/storage'
+import { logChange } from '@/core/audit'
 import { detectAndParse, isBillFile } from '@/core/parsers/detect'
 import { classifyRows } from '@/core/classify'
 import { reconcileRefunds } from '@/core/refunds'
@@ -149,7 +150,7 @@ export default function ImportPage() {
         const fp = row.fingerprint()
         if (alreadyFps.has(fp)) { skipped++; continue }
         alreadyFps.add(fp)
-        db.run(`INSERT INTO ledger_entries
+        const entryId = db.insert(`INSERT INTO ledger_entries
           (occurred_at, amount, direction, source, counterparty, description, raw_category, category, subcategory, owner, payment_method, status, order_id, fingerprint, import_batch_id, raw_json)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [
           row.occurred_at, row.amount, row.direction, row.source, row.counterparty,
@@ -157,6 +158,23 @@ export default function ImportPage() {
           owner, row.payment_method, row.status, row.order_id, fp, batchId,
           JSON.stringify(row.raw_json),
         ])
+        // 导入时就被判为忽略 / 转账的行也留痕，避免「为什么这笔没算进报表」无从回溯
+        if (row.direction === 'ignore' || row.direction === 'transfer') {
+          const byFamily = row.raw_json.__classify_ignored_by === 'family'
+          logChange(db, {
+            action: byFamily ? 'family_ignore' : 'reclassify',
+            entry: {
+              id: entryId, occurred_at: row.occurred_at, counterparty: row.counterparty,
+              direction: row.direction, amount: row.amount, category: row.category, subcategory: row.subcategory,
+            },
+            before: { direction: 'expense', amount: row.amount },
+            after: { direction: row.direction, amount: row.amount, category: row.category, subcategory: row.subcategory },
+            reason: byFamily
+              ? '家庭成员内部往来，按家庭名单忽略，不计入收支'
+              : row.direction === 'ignore' ? '导入时按交易状态忽略，不计入收支' : '导入时按规则标记为转账',
+            detail: JSON.stringify({ source: 'import', batchId, filename: f.label }),
+          })
+        }
         inserted++
       }
       db.run('UPDATE import_batches SET inserted=?, skipped=? WHERE id=?', [inserted, skipped, batchId])

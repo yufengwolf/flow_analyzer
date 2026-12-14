@@ -7,6 +7,7 @@ import { shouldIgnore, isRefundRow } from './parsers/spec'
 import { loadSeeds } from './taxonomy'
 import { FALLBACK_PRIMARY, RESERVED_SECONDARY, UNCATEGORIZED } from './constants'
 import { getDB } from './storage'
+import { logChange } from './audit'
 import type { LedgerEntry } from './types'
 
 export interface RuleKeyword {
@@ -181,18 +182,20 @@ function fallback(rules: Rules): { primary: string; secondary: string } {
 
 /** 单条分类 —— 等价 Python classify_row */
 export function classifyRow(row: ParsedRow, rules: Rules): ParsedRow {
-  // 1. 方向已是 ignore
+  // 1. 方向已是 ignore（交易关闭 / 无效订单等）
   if (row.direction === 'ignore') {
     row.category = 'ignore'
     row.subcategory = ''
+    row.raw_json.__classify_ignored_by = 'status'
     return row
   }
 
-  // 2. 家庭名单 → ignore
+  // 2. 家庭名单 → ignore（内部往来不计收支，导入时就留原因）
   if (row.counterparty && rules.family.has(row.counterparty)) {
     row.direction = 'ignore'
     row.category = 'ignore'
     row.subcategory = ''
+    row.raw_json.__classify_ignored_by = 'family'
     return row
   }
 
@@ -252,6 +255,14 @@ export interface ReclassifyResult {
 
 /** 从原始列重建方向 —— 等价 Python _parsed_from_entry */
 function rebuildDirection(entry: LedgerEntry, raw: Record<string, unknown>): ParsedRow['direction'] {
+  // 人工标记最高优先：重新应用规则不能撤销用户对特定账单的处理
+  const manual = (raw as any).__manual_mark as { direction?: string } | undefined
+  if (manual && typeof manual === 'object') {
+    const d = String(manual.direction || '')
+    if (d === 'ignore' || d === 'transfer' || d === 'expense' || d === 'income' || d === 'refund') {
+      return d as ParsedRow['direction']
+    }
+  }
   // 退款对账标记优先：
   //   - 被净额化的支出（meta 带 refundId）→ 保持 expense，状态虽是「交易关闭」但金额已改净额
   //   - 已冲减的退款行（meta 带 targetId）→ ignore
@@ -338,6 +349,17 @@ export async function reclassifyAll(): Promise<ReclassifyResult> {
       'UPDATE ledger_entries SET category = ?, subcategory = ?, direction = ? WHERE id = ?',
       [newCat, newSub, newDir, entry.id],
     )
+    const isFamily = rules.family.has(entry.counterparty || '')
+    logChange(db, {
+      action: newDir === 'ignore' && isFamily ? 'family_ignore' : 'reclassify',
+      entry,
+      before: { direction: oldDir, amount: Number(entry.amount), category: oldCat, subcategory: oldSub },
+      after: { direction: newDir, amount: Number(entry.amount), category: newCat, subcategory: newSub },
+      reason: isFamily && newDir === 'ignore'
+        ? '家庭成员内部往来，按家庭名单忽略，不计入收支'
+        : '按规则重新分类',
+      detail: JSON.stringify({ source: 'reclassify' }),
+    })
     if (oldDir !== 'ignore' && newDir === 'ignore') newlyIgnored++
     if (oldDir === 'ignore' && newDir !== 'ignore') restored++
 

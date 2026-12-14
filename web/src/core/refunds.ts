@@ -11,6 +11,7 @@
 // 幂等：靠 raw_json.__refund_applied，重复执行不二次扣减。
 
 import { getDB, type FlowDB } from './storage'
+import { logChange } from './audit'
 import type { LedgerEntry } from './types'
 
 interface RawRefundMeta {
@@ -187,10 +188,17 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
     if (r.source === 'jd') {
       setRefundMeta(db, r, {
         applied: true, action: 'ignore', refundAmount: amt,
-        reason: '京东支出金额字段已自带退款净额化，独立退款行忽略避免重复扣减',
+        reason: '京东金额已净额化，忽略独立退款行',
       })
       db.run('UPDATE ledger_entries SET direction = ?, category = ?, subcategory = ? WHERE id = ?',
         ['ignore', 'ignore', '', r.id])
+      logChange(db, {
+        action: 'refund_ignore', entry: r,
+        before: { direction: r.direction, amount: Number(r.amount) },
+        after: { direction: 'ignore', amount: Number(r.amount) },
+        reason: '京东金额已净额化，忽略独立退款行',
+        detail: JSON.stringify({ source: 'jd', role: 'refund-row' }),
+      })
       rawCache.delete(r.id)
       result.ignored++
       result.details.push({
@@ -229,6 +237,22 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       db.run('UPDATE ledger_entries SET direction = ?, category = ?, subcategory = ? WHERE id = ?',
         ['ignore', 'ignore', '', r.id])
 
+      // 台账：原单金额被净额化、退款行转忽略，两侧都留痕
+      logChange(db, {
+        action: 'refund_net', entry: target,
+        before: { direction: target.direction, amount: original, category: target.category, subcategory: target.subcategory },
+        after: { direction: 'expense', amount: after, category: target.category, subcategory: target.subcategory },
+        reason: '退款冲减原支出',
+        detail: JSON.stringify({ role: 'original', refundId: r.id, note }),
+      })
+      logChange(db, {
+        action: 'refund_net', entry: r,
+        before: { direction: r.direction, amount: Number(r.amount) },
+        after: { direction: 'ignore', amount: Number(r.amount) },
+        reason: '退款已配对并冲减原支出，本行不再计入收支',
+        detail: JSON.stringify({ role: 'refund-row', targetId: target.id, amountBefore: original, amountAfter: after }),
+      })
+
       // 内存同步，供同一原单的后续退款继续累计
       target.amount = after
       target.description = `${target.description || ''} ${note}`.trim()
@@ -252,6 +276,20 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       })
       db.run('UPDATE ledger_entries SET direction = ?, category = ?, subcategory = ? WHERE id = ?',
         ['ignore', 'ignore', '', r.id])
+      logChange(db, {
+        action: 'refund_ignore', entry: r,
+        before: { direction: r.direction, amount: Number(r.amount) },
+        after: { direction: 'ignore', amount: Number(r.amount) },
+        reason: '原订单无效，两边忽略',
+        detail: JSON.stringify({ role: 'refund-row', targetId: invalid.entry.id }),
+      })
+      logChange(db, {
+        action: 'refund_ignore', entry: invalid.entry,
+        before: { direction: invalid.entry.direction, amount: Number(invalid.entry.amount) },
+        after: { direction: invalid.entry.direction, amount: Number(invalid.entry.amount) },
+        reason: '原订单无效，两边忽略',
+        detail: JSON.stringify({ role: 'invalid-order', refundId: r.id }),
+      })
       rawCache.delete(r.id)
 
       result.ignored++
@@ -267,6 +305,13 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
     setRefundMeta(db, r, {
       applied: false, action: 'standalone', refundAmount: amt,
       reason: '本账单内未找到对应原订单，保留独立退款行',
+    })
+    logChange(db, {
+      action: 'refund_standalone', entry: r,
+      before: { direction: r.direction, amount: Number(r.amount) },
+      after: { direction: r.direction, amount: Number(r.amount) },
+      reason: '未找到原订单，保留独立退款行',
+      detail: JSON.stringify({ role: 'refund-row', retryable: true }),
     })
     rawCache.delete(r.id)
 

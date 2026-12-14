@@ -1,7 +1,12 @@
-import { useEffect, useState, useCallback } from 'react'
-import { ChevronDown, ChevronRight, Filter, Trash2, ArrowUpDown, Search, RefreshCw } from 'lucide-react'
+import { useEffect, useState, useCallback, useRef } from 'react'
+import { useLocation } from 'react-router-dom'
+import { ChevronDown, ChevronRight, Filter, Trash2, RefreshCw, Ban, Undo2, ArrowLeftRight } from 'lucide-react'
 import { useApp } from '@/store/app'
-import { listGroups, listEntriesByGroup, listOwners, listCategories, listSources, deleteEntries, type GroupItem } from '@/core/ledger'
+import {
+  listGroups, listEntriesByGroup, listOwners, listCategories, listSources, deleteEntries,
+  getEntry, type GroupItem,
+} from '@/core/ledger'
+import { markEntry, markEntries, restoreEntry } from '@/core/audit'
 import type { LedgerEntry } from '@/core/types'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
@@ -32,13 +37,23 @@ function getModifyMark(r: LedgerEntry): ModifyMark | null {
   return null
 }
 
+function getManualMark(r: LedgerEntry): { direction: string; reason: string } | null {
+  try {
+    const m = JSON.parse(r.raw_json || '{}')?.__manual_mark
+    return m && typeof m === 'object' ? { direction: String(m.direction || ''), reason: String(m.reason || '') } : null
+  } catch { return null }
+}
+
 export default function LedgerPage() {
   const { t } = useI18n()
+  const location = useLocation()
   const { owners, setOwners, ownerFilter, setOwnerFilter } = useApp()
   const [groups, setGroups] = useState<GroupItem[]>([])
   const [total, setTotal] = useState(0)
   const [expanded, setExpanded] = useState<ExpandedGroup[]>([])
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
+  const [msg, setMsg] = useState('')
+  const locatedRef = useRef<number | null>(null)
 
   // filters
   const [direction, setDirection] = useState('')
@@ -64,6 +79,26 @@ export default function LedgerPage() {
   }, [ownerFilter, direction, category, source, keyword, sortBy, sortDir, page])
 
   useEffect(() => { loadGroups() }, [loadGroups])
+
+  // 从「处理记录」点过来：自动展开对方分组并滚动定位到那笔流水
+  useEffect(() => {
+    const raw = new URLSearchParams(location.search).get('entry')
+    const id = Number(raw)
+    if (!id || locatedRef.current === id || !groups.length) return
+    ;(async () => {
+      const e = await getEntry(id)
+      if (!e) return
+      const g = groups.find(x => x.counterparty === e.counterparty)
+      if (!g) return
+      locatedRef.current = id
+      const rows = await listEntriesByGroup(g.counterparty, { owner: ownerFilter, direction, category, source, keyword })
+      setExpanded(prev => prev.some(x => x.counterparty === g.counterparty) ? prev : [...prev, { counterparty: g.counterparty, rows }])
+      setTimeout(() => {
+        const el = document.querySelector(`[data-entry-id="${id}"]`)
+        el?.scrollIntoView({ block: 'center' })
+      }, 200)
+    })()
+  }, [location.search, groups, ownerFilter, direction, category, source, keyword])
 
   useEffect(() => {
     listOwners().then(setOwners)
@@ -101,16 +136,46 @@ export default function LedgerPage() {
     await loadGroups()
   }
 
+  // loadGroups 会清空展开态；标记后按原展开列表重新载入，用户能看到刚改的那笔
+  const reloadKeepingExpanded = async () => {
+    const reopen = expanded.map(e => e.counterparty)
+    await loadGroups()
+    if (!reopen.length) return
+    const f = { owner: ownerFilter, direction, category, source, keyword }
+    const fresh = await Promise.all(reopen.map(cp => listEntriesByGroup(cp, f)))
+    setExpanded(reopen.map((counterparty, i) => ({ counterparty, rows: fresh[i] })))
+  }
+
+  const doMark = async (id: number, dir: 'ignore' | 'transfer' | 'expense' | 'income') => {
+    await markEntry(id, dir, t('在流水页手动标记'))
+    setMsg(t('已标记，可在处理记录中回溯'))
+    await reloadKeepingExpanded()
+  }
+
+  const doBatchMark = async (dir: 'ignore' | 'transfer') => {
+    if (!selectedIds.size) return
+    const reason = prompt(t('批量处理原因（可留空）'), '')
+    if (reason === null) return
+    const n = await markEntries([...selectedIds], dir, reason.trim() || t('批量手动标记'))
+    setMsg(t('已标记 {n} 条，可在处理记录中回溯', { n }))
+    setSelectedIds(new Set())
+    await reloadKeepingExpanded()
+  }
+
   const totalPages = Math.ceil(total / pageSize)
 
   return (
     <div className="px-[5%] py-6">
       <div className="flex items-center justify-between mb-4">
-        <h1 className="text-2xl font-bold">{t("📋 流水")}</h1>
+        <div>
+          <h1 className="text-2xl font-bold">{t("📋 流水")}</h1>
+          <div className="text-xs text-muted mt-1">{t("展开对方后可逐笔标记；所有标记都会写入处理记录。")}</div>
+        </div>
         <button className="btn" onClick={loadGroups} title={t("刷新")}>
           <RefreshCw size={14} /> {t("刷新")}
         </button>
       </div>
+      {msg && <div className="card mb-4 text-sm text-accent">{msg}</div>}
 
       {/* 筛选栏 */}
       <div className="card mb-4">
@@ -185,9 +250,17 @@ export default function LedgerPage() {
           </div>
           <div className="flex gap-2">
             {selectedIds.size > 0 && (
-              <button className="btn-danger btn flex items-center gap-2" onClick={doDelete}>
-                <Trash2 size={14} /> {t("删除选中")}
-              </button>
+              <>
+                <button className="btn flex items-center gap-1" onClick={() => doBatchMark('ignore')} title={t('批量标记为忽略')}>
+                  <Ban size={14} /> {t("批量忽略")}
+                </button>
+                <button className="btn flex items-center gap-1" onClick={() => doBatchMark('transfer')} title={t('批量标记为转账')}>
+                  <ArrowLeftRight size={14} /> {t("批量标转账")}
+                </button>
+                <button className="btn-danger btn flex items-center gap-2" onClick={doDelete}>
+                  <Trash2 size={14} /> {t("删除选中")}
+                </button>
+              </>
             )}
             <button className="btn" onClick={toggleSelectAllVisible} disabled={expanded.length === 0}>
               {t("全选展开行")}
@@ -219,6 +292,7 @@ export default function LedgerPage() {
               <th className="w-[100px]">{t("分类")}</th>
               <th className="w-[210px]">{t("备注")}</th>
               <th className="w-[60px] text-right">{t("笔数")}</th>
+              <th className="w-[130px] text-right">{t("操作")}</th>
             </tr>
           </thead>
           <tbody>
@@ -253,9 +327,13 @@ export default function LedgerPage() {
                         : <span className="text-muted">-</span>}
                     </td>
                     <td className="text-right font-mono text-sm">{g.count}</td>
+                    <td></td>
                   </tr>
-                  {expandedGroup && expandedGroup.rows.map(r => (
-                    <tr key={r.id} className="bg-bg3/30 text-xs">
+                  {expandedGroup && expandedGroup.rows.map(r => {
+                    const manual = getManualMark(r)
+                    const refundMark = getModifyMark(r)
+                    return (
+                    <tr key={r.id} data-entry-id={r.id} className="bg-bg3/30 text-xs">
                       <td onClick={e => e.stopPropagation()}>
                         <input
                           type="checkbox"
@@ -266,19 +344,46 @@ export default function LedgerPage() {
                       </td>
                       <td className="pl-6 text-muted">{formatDateTime(r.occurred_at)}</td>
                       <td colSpan={2} className="text-muted truncate max-w-[260px]" title={r.description}>{r.description || r.raw_category}</td>
-                      <td className={directionColor(r.direction)}>{formatDirection(r.direction)}</td>
+                      <td className={directionColor(r.direction)}>{t(formatDirection(r.direction))}</td>
                       <td className={`text-right font-mono ${directionColor(r.direction)}`}>{formatAmount(r.amount)}</td>
                       <td></td>
                       <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category}</td>
-                      {(() => {
-                        const mark = getModifyMark(r)
-                        return mark
-                          ? <td className={`text-xs truncate max-w-[210px] ${mark.kind === 'net' ? 'text-accent2' : 'text-muted'}`} title={mark.full}>{mark.text}</td>
-                          : <td></td>
-                      })()}
+                      {manual ? (
+                        <td className="text-xs truncate max-w-[210px] text-amber" title={t(manual.reason) || ''}>
+                          {t('手动')}·{t(formatDirection(manual.direction))}
+                        </td>
+                      ) : refundMark ? (
+                        <td className={`text-xs truncate max-w-[210px] ${refundMark.kind === 'net' ? 'text-accent2' : 'text-muted'}`} title={refundMark.full}>{refundMark.text}</td>
+                      ) : <td></td>}
                       <td></td>
+                      <td className="text-right">
+                        <div className="flex justify-end gap-2" onClick={e => e.stopPropagation()}>
+                          {manual ? (
+                            <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销标记为处理前方向')} onClick={async () => { await restoreEntry(r.id); setMsg(t('已撤销人工标记')); await reloadKeepingExpanded() }}>
+                              <Undo2 size={13} />{t('撤销')}
+                            </button>
+                          ) : (
+                            <>
+                              {r.direction !== 'ignore' && (
+                                <button className="text-amber hover:underline flex items-center gap-1" title={t('标记为忽略，不计入收支')} onClick={() => doMark(r.id, 'ignore')}>
+                                  <Ban size={13} />{t('忽略')}
+                                </button>
+                              )}
+                              {r.direction !== 'transfer' && r.direction !== 'ignore' && (
+                                <button className="text-blue hover:underline flex items-center gap-1" title={t('标记为内部转账，不计入收支')} onClick={() => doMark(r.id, 'transfer')}>
+                                  <ArrowLeftRight size={13} />{t('转账')}
+                                </button>
+                              )}
+                              {r.direction === 'ignore' && (
+                                <button className="text-accent hover:underline" title={t('恢复为支出')} onClick={() => doMark(r.id, 'expense')}>{t('恢复')}</button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </td>
                     </tr>
-                  ))}
+                    )
+                  })}
                 </>
               )
             })}
