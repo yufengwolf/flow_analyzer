@@ -1,11 +1,10 @@
 import { Routes, Route, NavLink, Navigate, Link } from 'react-router-dom'
-import { Download, List, BarChart3, Wrench, Settings, AlertTriangle, Sun, Moon, History } from 'lucide-react'
+import { Download, List, BarChart3, Wrench, AlertTriangle, Sun, Moon, History } from 'lucide-react'
 import ImportPage from './pages/ImportPage'
 import LedgerPage from './pages/LedgerPage'
 import ReportPage from './pages/ReportPage'
 import AuditPage from './pages/AuditPage'
 import RulesPage from './pages/RulesPage'
-import SettingsPage from './pages/SettingsPage'
 import { useBootstrap } from './hooks/useBootstrap'
 import { useApp } from './store/app'
 import { useI18n } from './i18n'
@@ -16,7 +15,6 @@ const navItems = [
   { to: '/report', icon: BarChart3, label: '报表' },
   { to: '/audit', icon: History, label: '处理记录' },
   { to: '/rules', icon: Wrench, label: '规则' },
-  { to: '/settings', icon: Settings, label: '设置' },
 ]
 
 export default function App() {
@@ -87,7 +85,6 @@ export default function App() {
           <Route path="/report" element={<ReportPage />} />
           <Route path="/audit" element={<AuditPage />} />
           <Route path="/rules" element={<RulesPage />} />
-          <Route path="/settings" element={<SettingsPage />} />
         </Routes>
       </main>
     </div>

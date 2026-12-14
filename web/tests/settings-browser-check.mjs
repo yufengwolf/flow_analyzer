@@ -132,8 +132,8 @@ try {
   await navigate(`/${BLANK}`)
   await putDB(fullDB)
 
-  await navigate('/settings')
-  assert.ok(await waitFor('document.body.innerText.includes("导入 / 导出账单数据")'), '设置页未加载')
+  await navigate('/rules')
+  assert.ok(await waitFor('document.body.innerText.includes("导入 / 导出账单数据")'), '规则页未加载')
 
   // 1. UI：旧按钮/旧标题/技术统计全部消失
   const buttons = await evaluate(`[...document.querySelectorAll('button')].map(b => b.textContent.trim()).filter(Boolean)`)
@@ -148,13 +148,18 @@ try {
   assert.equal(buttons.filter(b => b.includes('清空所有数据')).length, 1, '清空所有数据按钮应只有一个')
   assert.ok(buttons.some(b => b.includes('删除指定账单')), '缺少删除指定账单按钮')
   const navText = await evaluate(`document.querySelector('nav')?.textContent || ''`)
-  assert.ok(!navText.includes('批次'), '批次导航项未移除')
+  assert.ok(!navText.includes('批次') && !navText.includes('设置'), '批次/设置导航项未移除')
+  for (const gone of ['规则配置导入 / 导出', '导出全量配置', '导入配置']) {
+    assert.ok(!bodyText.includes(gone), `仍存在冗余规则配置入口: ${gone}`)
+  }
+  assert.ok(buttons.some(b => b.includes('重新应用规则')), '规则页重分类入口丢失')
   assert.ok(!bodyText.includes('数据库快照（跨设备迁移）'), '仍显示数据库快照旧标题')
   assert.ok(!bodyText.includes('数据库大小'), '仍显示数据库大小技术统计')
   for (const gone of ['种子数据', '种子最后播种', '从 seeds 重建分类', '重新播种']) {
     assert.ok(!bodyText.includes(gone), `仍显示种子区块内容: ${gone}`)
   }
-  assert.ok(bodyText.includes('导出一个文件即可带走全部流水、批次、分类规则和家庭成员'), '迁移说明不友好')
+  assert.ok(bodyText.includes('导出的一个文件同时包含账单数据'), '迁移说明未强调账单数据+分类配置')
+  assert.ok(bodyText.includes('家庭名单'), '迁移说明未提到家庭名单')
 
   // 2. 导出：单个 JSON，文件名用户友好，内容含流水/分类/家庭名单
   await evaluate(`(() => {
@@ -194,26 +199,26 @@ try {
   for (let i = 0; i < 50 && dialogCount <= beforeBatchDelete; i++) await new Promise(r => setTimeout(r, 100))
   assert.ok(dialogCount > beforeBatchDelete, '删除指定账单未弹确认')
   assert.ok(await waitFor(`(() => {
-    const g = [...document.querySelectorAll('.card')].find(c => c.textContent.includes('流水记录'));
-    return g && /流水记录\\s*0/.test(g.textContent);
+    const g = [...document.querySelectorAll('.card')].find(c => c.textContent.includes('导入 / 导出账单数据'));
+    return g && /流水\\s*0/.test(g.textContent);
   })()`), '删除指定账单后流水未归零')
   await navigate('/audit')
   assert.ok(await evaluate(`(() => { const row = document.querySelector('tr[data-group]'); if (!row) return false; row.click(); return true })()`), '处理记录无分组')
   assert.ok(await waitFor('document.body.innerText.includes("删除批次")'), '删除批次未在处理记录留痕')
-  await navigate('/settings')
+  await navigate('/rules')
   const batchCountAfter = await evaluate(`(() => {
-    const g = [...document.querySelectorAll('.card')].find(c => c.textContent.includes('导入批次'));
-    return Number((g?.textContent.match(/导入批次\\s*(\\d+)/) || [])[1] ?? -1);
+    const g = [...document.querySelectorAll('.card')].find(c => c.textContent.includes('导入 / 导出账单数据'));
+    return Number((g?.textContent.match(/批次\\s*(\\d+)/) || [])[1] ?? -1);
   })()`)
   assert.equal(batchCountAfter, 0, '批次记录未清除')
-  assert.ok(await clickText('删除指定账单'), '重新进入设置页后无法展开批次列表')
+  assert.ok(await clickText('删除指定账单'), '重新进入规则页后无法展开批次列表')
   assert.ok(await waitFor('document.body.innerText.includes("还没有导入过任何文件")'), '空批次提示未显示')
 
   // 3. 换成空库 → 导入快照 → 一个文件整体恢复
   await navigate(`/${BLANK}`)
   await putDB(emptyDB)
-  await navigate('/settings')
-  assert.ok(await waitFor('document.body.innerText.includes("导入 / 导出账单数据")'), '设置页重载失败')
+  await navigate('/rules')
+  assert.ok(await waitFor('document.body.innerText.includes("导入 / 导出账单数据")'), '规则页重载失败')
 
   const beforeDialogs = dialogCount
   const selected = await evaluate(`(() => {
@@ -229,31 +234,31 @@ try {
   for (let i = 0; i < 50 && dialogCount <= beforeDialogs; i++) await new Promise(r => setTimeout(r, 100))
   assert.ok(dialogCount > beforeDialogs, '导入未弹确认')
   // 页面 reload 后等待流水数恢复
-  await navigate('/settings')
+  await navigate('/rules')
   assert.ok(await waitFor(`(() => {
-    const t = document.body.innerText;
-    return t.includes('2') && t.includes('导入 / 导出账单数据');
-  })()`), '导入后设置页未恢复 2 笔流水')
+    const g = [...document.querySelectorAll('.card')].find(c => c.textContent.includes('导入 / 导出账单数据'));
+    return g && /流水\\s*2/.test(g.textContent);
+  })()`), '导入后规则页未恢复 2 笔流水')
   await navigate('/report')
   assert.ok(await waitFor('document.body.innerText.includes("总支出")'), '报表未加载')
   const reportText = await evaluate('document.body.innerText')
   assert.ok(reportText.includes('¥500.00'), `导入后流水未整体恢复: ${reportText.slice(0, 300)}`)
 
   // 4. 单一清空按钮：两次确认 → IndexedDB 删除 → 重建空库
-  await navigate('/settings')
+  await navigate('/rules')
   assert.ok(await waitFor(`[...document.querySelectorAll('button')].some(b => b.textContent.includes('清空所有数据'))`), '清空按钮未渲染')
   const beforeClear = dialogCount
   assert.ok(await clickText('清空所有数据'), '未找到清空按钮')
   assert.ok(await waitFor(`typeof window !== 'undefined'`), '清空后页面未响应')
   assert.ok(dialogCount >= beforeClear + 2, `清空应有两次确认，实际 ${dialogCount - beforeClear}`)
-  await navigate('/settings')
-  assert.ok(await waitFor('document.body.innerText.includes("导入 / 导出账单数据")'), '清空后设置页未恢复')
+  await navigate('/rules')
+  assert.ok(await waitFor('document.body.innerText.includes("导入 / 导出账单数据")'), '清空后规则页未恢复')
   assert.ok(await waitFor(`(() => {
-    const g = [...document.querySelectorAll('.card')].find(c => c.textContent.includes('流水记录'));
-    return g && /流水记录\\s*0/.test(g.textContent);
+    const g = [...document.querySelectorAll('.card')].find(c => c.textContent.includes('导入 / 导出账单数据'));
+    return g && /流水\\s*0/.test(g.textContent);
   })()`), '清空后流水数不为 0')
 
-  console.log('Settings browser check passed: UI simplified, batch delete in danger zone, friendly export, one-file restore, single clear button')
+  console.log('Rules/Settings merged browser check passed: no separate settings page, no redundant config export, batch delete, one-file restore, single clear button')
   console.log('Screenshot:', path.join(TMP, 'settings-batch-delete.png'))
 } finally {
   if (ws) ws.close()
