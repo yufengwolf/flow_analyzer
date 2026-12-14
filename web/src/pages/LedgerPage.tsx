@@ -166,12 +166,12 @@ export default function LedgerPage() {
 
   return (
     <div className="px-[5%] py-6">
-      <div className="flex items-center justify-between mb-4">
-        <div>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+        <div className="min-w-0">
           <h1 className="text-2xl font-bold">{t("📋 流水")}</h1>
           <div className="text-xs text-muted mt-1">{t("展开对方后可逐笔标记；所有标记都会写入处理记录。")}</div>
         </div>
-        <button className="btn" onClick={loadGroups} title={t("刷新")}>
+        <button className="btn self-start whitespace-nowrap" onClick={loadGroups} title={t("刷新")}>
           <RefreshCw size={14} /> {t("刷新")}
         </button>
       </div>
@@ -278,7 +278,7 @@ export default function LedgerPage() {
       )}
 
       {/* 对方分组表 */}
-      <div className="border border-rule rounded-md overflow-hidden">
+      <div className="table-scroll border border-rule rounded-md">
         <table>
           <thead>
             <tr>

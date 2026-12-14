@@ -322,7 +322,7 @@ function SpendingHabits({ insights, palette }: { insights: SpendingInsights; pal
             <Receipt size={16} className="text-accent" />
             <div className="font-semibold">{t('最大单笔 Top 10')}</div>
           </div>
-          <div className="max-h-[260px] overflow-auto">
+          <div className="table-scroll max-h-[260px] overflow-auto">
             <table>
               <thead><tr><th>#</th><th>{t('时间')}</th><th>{t('对方')}</th><th className="text-right">{t('金额')}</th></tr></thead>
               <tbody>

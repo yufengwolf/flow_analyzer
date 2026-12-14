@@ -307,15 +307,15 @@ export default function RulesPage() {
 
   return (
     <div className="px-[5%] py-6">
-      <div className="flex items-start justify-between gap-4 mb-6">
-        <div>
+      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 mb-6">
+        <div className="min-w-0">
           <h1 className="text-2xl font-bold mb-1">{t("🔧 分类规则")}</h1>
           <p className="text-muted">
             {t("一级分类可自定义增删改；二级分类由你按需添加，未建二级的关键词归入该一级的「未分类」。")}
           </p>
         </div>
         <button
-          className="btn-primary btn flex items-center gap-2 shrink-0"
+          className="btn-primary btn flex items-center gap-2 self-start whitespace-nowrap"
           onClick={doReclassify}
           disabled={applying}
           title={t("按当前关键词和家庭名单重新分类全部历史流水")}
@@ -347,7 +347,7 @@ export default function RulesPage() {
                 <input type="checkbox" checked={onlyIgnored} onChange={e => setOnlyIgnored(e.target.checked)} />
                 仅看新忽略的记录（{result.newly_ignored} 条）
               </label>
-              <div className="max-h-[360px] overflow-auto border border-rule rounded-md">
+              <div className="table-scroll max-h-[360px] overflow-auto border border-rule rounded-md">
                 <table>
                   <thead>
                     <tr>
@@ -474,8 +474,8 @@ export default function RulesPage() {
       {/* 关键词 */}
       {selectedPath && (
         <div className="card mb-6">
-          <div className="flex items-start justify-between gap-4 mb-4">
-            <div>
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 mb-4">
+            <div className="min-w-0 break-words">
               <div className="font-semibold">{selectedPath}</div>
               <div className="text-xs text-muted mt-0.5">
                 共 {selectedKeywords.length} 个关键词（系统 {systemCount} · 自定义 {userCount}
@@ -485,14 +485,14 @@ export default function RulesPage() {
                 {t("「仅作兜底」的词只有具体关键词都没命中时才生效，适合放「转账」这类宽泛词。")}
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full sm:w-auto min-w-0">
               <input
                 type="text"
                 value={newKeyword}
                 onChange={e => setNewKeyword(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && doAddKeyword()}
                 placeholder={t("添加关键词")}
-                className="w-[160px]"
+                className="w-full sm:w-[160px] min-w-0"
               />
               <label className="flex items-center gap-1 text-xs text-muted whitespace-nowrap cursor-pointer">
                 <input
@@ -560,16 +560,16 @@ export default function RulesPage() {
           ))}
           {families.length === 0 && <span className="text-xs text-muted">{t("（暂无家庭名单）")}</span>}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full sm:w-auto min-w-0">
           <input
             type="text"
             value={newFamily}
             onChange={e => setNewFamily(e.target.value)}
             onKeyDown={e => e.key === 'Enter' && doAddFamily()}
             placeholder={t("添加新成员（对方账户全名）")}
-            className="w-[200px]"
+            className="w-full sm:w-[200px] min-w-0"
           />
-          <button className="btn-primary btn" onClick={doAddFamily} disabled={!newFamily.trim()}>
+          <button className="btn-primary btn whitespace-nowrap" onClick={doAddFamily} disabled={!newFamily.trim()}>
             <Plus size={14} /> {t("添加")}
           </button>
         </div>
@@ -676,7 +676,7 @@ export default function RulesPage() {
                         </button>
                       </div>
                       {open && (
-                        <div className="bg-bg3/20 border-t border-rule max-h-[280px] overflow-auto">
+                        <div className="table-scroll bg-bg3/20 border-t border-rule max-h-[280px] overflow-auto">
                           {batchRows.length ? (
                             <table className="text-xs">
                               <thead>

@@ -162,7 +162,7 @@ export default function AuditPage() {
         </div>
       </div>
 
-      <div className="border border-rule rounded-md overflow-hidden">
+      <div className="table-scroll border border-rule rounded-md">
         <table>
           <thead>
             <tr>
@@ -194,6 +194,7 @@ export default function AuditPage() {
                   {isOpen && (
                     <tr>
                       <td colSpan={6} className="bg-bg3/20 p-2">
+                        <div className="table-scroll">
                         <table>
                           <thead>
                             <tr>
@@ -227,6 +228,7 @@ export default function AuditPage() {
                             )}
                           </tbody>
                         </table>
+                        </div>
                         {rows.length >= 500 && <div className="text-xs text-muted mt-2 px-2">{t('该对方仅显示最近 500 条处理记录')}</div>}
                       </td>
                     </tr>

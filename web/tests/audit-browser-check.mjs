@@ -233,6 +233,12 @@ try {
     const b = [...document.querySelectorAll('button')].find(x => x.textContent.includes('确认导入'));
     if (!b) return false; b.click(); return true;
   })()`), '确认导入按钮点击失败')
+  if (await waitFor('!!document.querySelector(\'[data-testid="owner-prompt"]\')', 3000)) {
+    assert.ok(await evaluate(`(() => {
+      const b = [...document.querySelectorAll('button')].find(x => x.textContent.includes('不设置归属人，仍要导入'));
+      if (!b) return false; b.click(); return true;
+    })()`), '归属人二次确认未找到跳过按钮')
+  }
   assert.ok(await waitFor('document.body.innerText.includes("导入完成")'), '导入未完成')
   await navigate('/audit')
   assert.ok(await waitFor('!!document.querySelector(\'tr[data-group="妈妈"]\')'), '导入时的家庭内部往来未生成分组')

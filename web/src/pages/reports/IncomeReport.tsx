@@ -143,7 +143,7 @@ export default function IncomeReport({
           {a.yearly.length ? (
             <>
               <ReactEChartsCore option={yearlyOption} style={{ height: 200 }} echarts={echarts} />
-              <div className="max-h-[150px] overflow-auto mt-2">
+              <div className="table-scroll max-h-[150px] overflow-auto mt-2">
                 <table>
                   <thead><tr><th>{t('年份')}</th><th className="text-right">{t('年收入')}</th><th className="text-right">{t('月均')}</th><th className="text-right">{t('笔数')}</th></tr></thead>
                   <tbody>

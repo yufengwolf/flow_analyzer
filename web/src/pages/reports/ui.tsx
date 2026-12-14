@@ -72,7 +72,7 @@ export function CategoryTreeTable({ tree, total }: { tree: Report['category_tree
   const [opened, setOpened] = useState<Record<string, boolean>>({})
   const pct = (part: number, whole: number) => whole > 0 ? `${((part / whole) * 100).toFixed(1)}%` : '-'
   return (
-    <div className="max-h-[280px] overflow-auto">
+    <div className="table-scroll max-h-[280px] overflow-auto">
       <table>
         <thead>
           <tr>

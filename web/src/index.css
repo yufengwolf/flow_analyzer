@@ -99,6 +99,14 @@ th, td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--rul
 th { font-weight: 600; color: var(--accent); background: var(--bg3); position: sticky; top: 0; }
 tr:hover td { background: rgba(255,255,255,0.02); }
 
+/* 小屏表格：容器横向滚动，避免表头/分类路径被挤成竖排 */
+.table-scroll { max-width: 100%; overflow-x: auto; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.table-scroll > table { min-width: 100%; }
+@media (max-width: 640px) {
+  .table-scroll > table { min-width: 620px; }
+  .table-scroll th, .table-scroll td { white-space: nowrap; }
+}
+
 /* 输入框 */
 input, select, textarea {
   background: var(--bg3);

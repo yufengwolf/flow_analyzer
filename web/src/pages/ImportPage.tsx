@@ -352,7 +352,7 @@ export default function ImportPage() {
               </span>
             </div>
           </div>
-          <div className="max-h-[500px] overflow-auto rounded border border-rule">
+          <div className="table-scroll max-h-[500px] overflow-auto rounded border border-rule">
             <table>
               <thead>
                 <tr>

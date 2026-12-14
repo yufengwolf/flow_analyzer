@@ -182,7 +182,7 @@ export default function BalanceReport({ rows, owner }: { rows: LedgerEntry[]; ow
         {b.years.length ? (
           <>
             <ReactEChartsCore option={yearOption} style={{ height: 250 }} echarts={echarts} />
-            <div className="max-h-[220px] overflow-auto mt-2">
+            <div className="table-scroll max-h-[220px] overflow-auto mt-2">
               <table>
                 <thead><tr>
                   <th>{t('年份')}</th><th className="text-right">{t('收入')}</th><th className="text-right">{t('支出')}</th>
@@ -215,7 +215,7 @@ export default function BalanceReport({ rows, owner }: { rows: LedgerEntry[]; ow
           {owners.length ? (
             <>
               <ReactEChartsCore option={ownerOption} style={{ height: 220 }} echarts={echarts} />
-              <div className="max-h-[120px] overflow-auto mt-2">
+              <div className="table-scroll max-h-[120px] overflow-auto mt-2">
                 <table>
                   <thead><tr><th>{t('归属人')}</th><th className="text-right">{t('收入')}</th><th className="text-right">{t('支出')}</th><th className="text-right">{t('净结余')}</th></tr></thead>
                   <tbody>
