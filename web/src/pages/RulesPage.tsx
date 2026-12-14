@@ -161,6 +161,12 @@ export default function RulesPage() {
     await refresh()
   }
 
+  const doDeleteFamily = async (id: number) => {
+    await deleteFamilyAccount(id)
+    setFamilies(prev => prev.filter(f => f.id !== id)) // 立即更新界面，不等 refresh
+    await refresh()
+  }
+
   // ===== 重新应用规则 =====
   const doReclassify = async () => {
     if (applying) return
@@ -527,7 +533,7 @@ export default function RulesPage() {
           {families.map(f => (
             <div key={f.id} className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs bg-bg3 border border-rule">
               <span>{f.name}</span>
-              <button className="text-muted hover:text-accent2" onClick={() => deleteFamilyAccount(f.id)}>
+              <button className="text-muted hover:text-accent2" onClick={() => doDeleteFamily(f.id)} title={t("删除")}>
                 <Minus size={10} />
               </button>
             </div>
