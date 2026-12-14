@@ -54,7 +54,7 @@ function buildForRows(rows: LedgerEntry[], grain: ReportGrain): OwnerReport {
     if (r.direction !== 'expense' && r.direction !== 'income' && r.direction !== 'refund') continue
     // 退款以负数计入，冲减支出；绝不作为 income（收入不虚高）
     const amt = r.direction === 'refund'
-      ? new Decimal(r.amount).negated()
+      ? new Decimal(r.amount).abs().negated()   // 退款行正负号都按冲减处理
       : new Decimal(r.amount)
     total = total.plus(amt)
     periods.set(bucket(r.occurred_at, grain), (periods.get(bucket(r.occurred_at, grain)) ?? new Decimal('0')).plus(amt))
