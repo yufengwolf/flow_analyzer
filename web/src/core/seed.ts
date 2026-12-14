@@ -7,7 +7,6 @@
 import { getDB } from './storage'
 import { loadSeeds } from './taxonomy'
 import { RESERVED_SECONDARY } from './constants'
-import { reclassifyAll } from './classify'
 
 export async function ensureSeeded(): Promise<void> {
   const db = await getDB()
@@ -135,18 +134,4 @@ export async function ensureSeeded(): Promise<void> {
   if (firstRun) setMeta('seeded_at', new Date().toISOString())
 
   await db.save()
-}
-
-/** 清空一级 / 二级 / 全部关键词，按 seeds/keywords.json 重建，并重算历史流水 */
-export async function rebuildFromSeeds(): Promise<{ categories: number; reclassified: number }> {
-  const db = await getDB()
-  db.run('DELETE FROM category_keywords')
-  db.run('DELETE FROM subcategories')
-  db.run('DELETE FROM categories')
-  db.run(`DELETE FROM app_meta WHERE key IN ('categories_seeded', 'seeded_at', 'keyword_paths_migrated')`)
-  await db.save()
-  await ensureSeeded()
-  const result = await reclassifyAll()
-  const rows = db.exec('SELECT COUNT(*) as c FROM categories') as { c: number }[]
-  return { categories: rows[0]?.c ?? 0, reclassified: result.updated }
 }

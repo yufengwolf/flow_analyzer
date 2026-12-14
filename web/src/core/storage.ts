@@ -293,3 +293,18 @@ export async function replaceDatabase(bytes: Uint8Array): Promise<DatabaseInfo> 
   await saveToIndexedDB(bytes)
   return info
 }
+
+/** 彻底清空本机数据：关掉单例连接、删除 IndexedDB，随后由调用方刷新重建 */
+export async function resetAllData(): Promise<void> {
+  if (_instance) {
+    try { _instance.db.close() } catch { /* 已关闭 */ }
+    _instance = null
+  }
+  _initPromise = null
+  await new Promise<void>((resolve, reject) => {
+    const req = indexedDB.deleteDatabase(DB_NAME)
+    req.onsuccess = () => resolve()
+    req.onerror = () => reject(req.error ?? new Error('删除本地数据失败'))
+    req.onblocked = () => resolve() // 其他标签页仍连着，刷新后由它们释放
+  })
+}

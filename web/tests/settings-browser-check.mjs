@@ -1,0 +1,229 @@
+// 真实 Chrome 端到端：设置页「账单数据导入导出 + 单一清空按钮」
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { spawn, spawnSync } from 'node:child_process'
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..')
+const DIST = path.join(ROOT, 'dist')
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'fa-settings-browser-'))
+const PORT = 8143
+const CDP_PORT = 9239
+const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+const BLANK = '__test_blank.html'
+
+const schema = `
+CREATE TABLE import_batches (id INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT NOT NULL, source TEXT DEFAULT '', owner TEXT DEFAULT '', created_at TEXT NOT NULL, row_count INTEGER DEFAULT 0, inserted INTEGER DEFAULT 0, skipped INTEGER DEFAULT 0);
+CREATE TABLE ledger_entries (id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at TEXT NOT NULL, amount REAL NOT NULL, direction TEXT NOT NULL, source TEXT NOT NULL, counterparty TEXT DEFAULT '', description TEXT DEFAULT '', raw_category TEXT DEFAULT '', category TEXT DEFAULT '', subcategory TEXT DEFAULT '', owner TEXT DEFAULT '', payment_method TEXT DEFAULT '', status TEXT DEFAULT '', order_id TEXT DEFAULT '', fingerprint TEXT NOT NULL UNIQUE, import_batch_id INTEGER, raw_json TEXT DEFAULT '{}');
+CREATE TABLE categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, sort INTEGER DEFAULT 0, origin TEXT DEFAULT 'system');
+CREATE TABLE subcategories (id INTEGER PRIMARY KEY AUTOINCREMENT, primary_name TEXT NOT NULL, name TEXT NOT NULL, sort INTEGER DEFAULT 0, origin TEXT DEFAULT 'system', UNIQUE(primary_name, name));
+CREATE TABLE category_keywords (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, word TEXT NOT NULL, origin TEXT DEFAULT 'system', sort INTEGER DEFAULT 0);
+CREATE TABLE family_accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL);
+CREATE TABLE change_log (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, action TEXT NOT NULL, entry_id INTEGER, counterparty TEXT DEFAULT '', occurred_at TEXT DEFAULT '', amount REAL, direction_before TEXT DEFAULT '', direction_after TEXT DEFAULT '', amount_before REAL, amount_after REAL, category_before TEXT DEFAULT '', category_after TEXT DEFAULT '', subcategory_before TEXT DEFAULT '', subcategory_after TEXT DEFAULT '', reason TEXT DEFAULT '', detail TEXT DEFAULT '');
+CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT);
+INSERT INTO app_meta VALUES ('fingerprint_alg','fingerprint-v2');
+INSERT INTO categories (name, sort) VALUES ('日常购物', 1), ('收入所得', 2);
+INSERT INTO subcategories (primary_name, name, sort) VALUES ('日常购物', '未分类', 1), ('收入所得', '未分类', 1);
+INSERT INTO category_keywords (category, word) VALUES ('日常购物', '超市');
+INSERT INTO family_accounts (name) VALUES ('自定义家人');
+`
+const rowsSql = `INSERT INTO ledger_entries (occurred_at,amount,direction,source,counterparty,category,owner,fingerprint,raw_json) VALUES
+ ('2026-03-01 10:00:00',300,'expense','支付宝','甲商店','日常购物','本人','fp1','{}'),
+ ('2026-03-02 10:00:00',200,'expense','支付宝','乙商店','日常购物','本人','fp2','{}');
+`
+function makeDB(file, withRows) {
+  const py = `import sqlite3, sys\nc = sqlite3.connect(sys.argv[1])\nc.executescript(${JSON.stringify(schema + (withRows ? rowsSql : ''))})\nc.commit(); c.close()`
+  const r = spawnSync('C:/Users/99432/.venv/Scripts/python.exe', ['-c', py, file], { encoding: 'utf8' })
+  assert.equal(r.status, 0, `生成测试库失败: ${r.stderr}`)
+  return fs.readFileSync(file).toString('base64')
+}
+const fullDB = makeDB(path.join(TMP, 'full.db'), true)
+const emptyDB = makeDB(path.join(TMP, 'empty.db'), false)
+
+const server = http.createServer((req, res) => {
+  let p = decodeURIComponent(new URL(req.url, 'http://x').pathname)
+  if (p === '/' || !path.extname(p)) p = '/index.html'
+  const file = path.join(DIST, p)
+  if (!file.startsWith(DIST) || !fs.existsSync(file)) { res.writeHead(404); return res.end('not found') }
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json' }
+  res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream' })
+  fs.createReadStream(file).pipe(res)
+})
+await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve))
+fs.writeFileSync(path.join(DIST, BLANK), '<!doctype html><meta charset="utf-8"><title>blank</title>')
+
+const chrome = spawn(CHROME, [
+  '--headless=new', '--disable-gpu', '--no-sandbox', '--no-first-run',
+  `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${path.join(TMP, 'profile')}`,
+  '--window-size=1440,1200', 'about:blank',
+], { stdio: 'ignore' })
+
+let ws
+try {
+  let target
+  for (let i = 0; i < 60; i++) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json()
+      target = list.find(t => t.type === 'page')
+      if (target) break
+    } catch {}
+    await new Promise(r => setTimeout(r, 100))
+  }
+  assert.ok(target, 'Chrome CDP 未就绪')
+  ws = new WebSocket(target.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject })
+  let seq = 0
+  const pending = new Map()
+  let dialogCount = 0
+  ws.onmessage = ev => {
+    const msg = JSON.parse(ev.data)
+    if (msg.method === 'Page.javascriptDialogOpening' && ['confirm', 'alert'].includes(msg.params?.type)) {
+      dialogCount++
+      ws.send(JSON.stringify({ id: ++seq, method: 'Page.handleJavaScriptDialog', params: { accept: true } }))
+      return
+    }
+    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id) }
+  }
+  const send = (method, params = {}) => new Promise(resolve => {
+    const id = ++seq
+    pending.set(id, resolve)
+    ws.send(JSON.stringify({ id, method, params }))
+  })
+  await send('Page.enable')
+  const evaluate = async expression => {
+    const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+    if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.text)
+    return r.result?.result?.value
+  }
+  const waitFor = async (expr, timeout = 15000) => {
+    const until = Date.now() + timeout
+    while (Date.now() < until) {
+      try { if (await evaluate(expr)) return true } catch {}
+      await new Promise(r => setTimeout(r, 150))
+    }
+    return false
+  }
+  const navigate = async url => {
+    await send('Page.navigate', { url: `http://127.0.0.1:${PORT}${url}` })
+    assert.ok(await waitFor('document.readyState === "complete"'), `页面未加载: ${url}`)
+  }
+  const clickText = text => evaluate(`(() => {
+    const el = [...document.querySelectorAll('button')].find(x => x.textContent.includes(${JSON.stringify(text)}));
+    if (!el) return false; el.click(); return true;
+  })()`)
+  const putDB = async b64 => evaluate(`(async () => {
+    const bytes = Uint8Array.from(atob('${b64}'), c => c.charCodeAt(0));
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('flow-analyzer', 1);
+      r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains('sqlite-file')) r.result.createObjectStore('sqlite-file') };
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    });
+    await new Promise((res, rej) => {
+      const tx = db.transaction('sqlite-file', 'readwrite');
+      tx.objectStore('sqlite-file').put(bytes, 'main');
+      tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+    });
+    db.close(); return true;
+  })()`)
+
+  await navigate(`/${BLANK}`)
+  await putDB(fullDB)
+
+  await navigate('/settings')
+  assert.ok(await waitFor('document.body.innerText.includes("导入 / 导出账单数据")'), '设置页未加载')
+
+  // 1. UI：旧按钮/旧标题/技术统计全部消失
+  const buttons = await evaluate(`[...document.querySelectorAll('button')].map(b => b.textContent.trim()).filter(Boolean)`)
+  for (const gone of ['下载 SQLite 数据库', '下载快照 JSON（推荐）', '导入数据库 / 快照', '清空所有流水和批次', '删除浏览器内全部数据（含 IndexedDB）']) {
+    assert.ok(!buttons.some(b => b.includes(gone)), `仍存在旧按钮: ${gone}`)
+  }
+  assert.ok(buttons.some(b => b.includes('导出账单数据')), '缺少导出账单数据按钮')
+  const bodyText = await evaluate('document.body.innerText')
+  assert.ok(bodyText.includes('导入账单数据'), '缺少导入账单数据按钮')
+  const accept = await evaluate(`[...document.querySelectorAll('input[type=file]')].find(x => x.accept.includes('json'))?.accept || ''`)
+  assert.ok(accept === '.json,application/json', `导入应只接受 JSON，实际: ${accept}`)
+  assert.equal(buttons.filter(b => b.includes('清空所有数据')).length, 1, '危险操作应只剩一个清空按钮')
+  assert.ok(buttons.some(b => b.includes('清空所有数据')), '缺少清空所有数据按钮')
+  assert.ok(!bodyText.includes('数据库快照（跨设备迁移）'), '仍显示数据库快照旧标题')
+  assert.ok(!bodyText.includes('数据库大小'), '仍显示数据库大小技术统计')
+  for (const gone of ['种子数据', '种子最后播种', '从 seeds 重建分类', '重新播种']) {
+    assert.ok(!bodyText.includes(gone), `仍显示种子区块内容: ${gone}`)
+  }
+  assert.ok(bodyText.includes('导出一个文件即可带走全部流水、批次、分类规则和家庭成员'), '迁移说明不友好')
+
+  // 2. 导出：单个 JSON，文件名用户友好，内容含流水/分类/家庭名单
+  await evaluate(`(() => {
+    window.__download = null;
+    const origClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (this.download) window.__download = { name: this.download, href: this.href };
+      return origClick.call(this);
+    };
+    return true;
+  })()`)
+  assert.ok(await clickText('导出账单数据'), '未找到导出按钮')
+  assert.ok(await waitFor('!!window.__download'), '导出未触发下载')
+  const dlName = await evaluate('window.__download?.name')
+  assert.ok(/^账单数据-\d{4}-\d{2}-\d{2}\.json$/.test(dlName), `导出文件名不友好: ${dlName}`)
+  const snapshotText = await evaluate(`(async () => { const r = await fetch(window.__download.href); return await r.text() })()`)
+  const snapshot = JSON.parse(snapshotText)
+  assert.equal(snapshot.app, 'flow-analyzer')
+  assert.equal(snapshot.kind, 'database-snapshot')
+  assert.equal(snapshot.summary.entries, 2)
+  assert.equal(snapshot.summary.family_accounts, 1, '快照未包含家庭成员')
+  assert.equal(snapshot.summary.categories, 2, '快照未包含分类')
+  assert.ok(snapshot.data_b64?.length > 100, '快照缺少数据体')
+
+  // 3. 换成空库 → 导入快照 → 一个文件整体恢复
+  await navigate(`/${BLANK}`)
+  await putDB(emptyDB)
+  await navigate('/settings')
+  assert.ok(await waitFor('document.body.innerText.includes("导入 / 导出账单数据")'), '设置页重载失败')
+
+  const beforeDialogs = dialogCount
+  const selected = await evaluate(`(() => {
+    const input = [...document.querySelectorAll('input[type=file]')].find(x => x.accept.includes('application/json'));
+    if (!input) return false;
+    const dt = new DataTransfer();
+    dt.items.add(new File([${JSON.stringify(JSON.stringify(snapshot))}], '账单数据.json', { type: 'application/json' }));
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`)
+  assert.ok(selected, '未找到导入文件框')
+  for (let i = 0; i < 50 && dialogCount <= beforeDialogs; i++) await new Promise(r => setTimeout(r, 100))
+  assert.ok(dialogCount > beforeDialogs, '导入未弹确认')
+  // 页面 reload 后等待流水数恢复
+  await navigate('/settings')
+  assert.ok(await waitFor(`(() => {
+    const t = document.body.innerText;
+    return t.includes('2') && t.includes('导入 / 导出账单数据');
+  })()`), '导入后设置页未恢复 2 笔流水')
+  await navigate('/report')
+  assert.ok(await waitFor('document.body.innerText.includes("总支出")'), '报表未加载')
+  const reportText = await evaluate('document.body.innerText')
+  assert.ok(reportText.includes('¥500.00'), `导入后流水未整体恢复: ${reportText.slice(0, 300)}`)
+
+  // 4. 单一清空按钮：两次确认 → IndexedDB 删除 → 重建空库
+  await navigate('/settings')
+  assert.ok(await waitFor(`[...document.querySelectorAll('button')].some(b => b.textContent.includes('清空所有数据'))`), '清空按钮未渲染')
+  const beforeClear = dialogCount
+  assert.ok(await clickText('清空所有数据'), '未找到清空按钮')
+  assert.ok(await waitFor(`typeof window !== 'undefined'`), '清空后页面未响应')
+  assert.ok(dialogCount >= beforeClear + 2, `清空应有两次确认，实际 ${dialogCount - beforeClear}`)
+  await navigate('/settings')
+  assert.ok(await waitFor('document.body.innerText.includes("导入 / 导出账单数据")'), '清空后设置页未恢复')
+  assert.ok(await waitFor(`(() => {
+    const g = [...document.querySelectorAll('.card')].find(c => c.textContent.includes('流水记录'));
+    return g && /流水记录\\s*0/.test(g.textContent);
+  })()`), '清空后流水数不为 0')
+
+  console.log('Settings browser check passed: UI simplified, friendly export, one-file restore, single clear button')
+} finally {
+  if (ws) ws.close()
+  chrome.kill('SIGKILL')
+  server.close()
+  fs.rmSync(path.join(DIST, BLANK), { force: true })
+}

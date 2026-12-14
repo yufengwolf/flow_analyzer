@@ -1,5 +1,4 @@
-// 数据库快照文件：一个 JSON 装下整个 SQLite 数据库，方便从电脑搬到手机
-// 兼容早期「下载备份」生成的 JSON（app + version + exported_at + data_b64，无 kind 字段）
+// 账单数据文件：一个 JSON 装下整个 SQLite 数据库，方便从电脑搬到手机
 
 export const SNAPSHOT_APP = 'flow-analyzer'
 export const SNAPSHOT_KIND = 'database-snapshot'
@@ -37,7 +36,6 @@ export function buildSnapshot(bytes: Uint8Array, summary: Record<string, number>
 export interface ParsedSnapshot {
   bytes: Uint8Array
   exportedAt?: string
-  legacy: boolean
 }
 
 /** 解析快照 JSON；失败时抛出可直接展示给用户的中文错误 */
@@ -57,18 +55,17 @@ export function parseSnapshot(text: string): ParsedSnapshot {
   if (json.version !== SNAPSHOT_VERSION) {
     throw new Error(`快照版本不支持：version 应为 ${SNAPSHOT_VERSION}`)
   }
-  const legacy = json.kind === undefined
-  if (!legacy && json.kind !== SNAPSHOT_KIND) {
-    throw new Error(`快照类型不对：kind 应为 "${SNAPSHOT_KIND}"`)
+  if (json.kind !== SNAPSHOT_KIND) {
+    throw new Error(`账单数据类型不对：kind 应为 "${SNAPSHOT_KIND}"`)
   }
   if (typeof json.data_b64 !== 'string' || !json.data_b64.trim()) {
-    throw new Error('快照缺少 data_b64 字段（如果是 SQLite 文件，请直接选择 .sqlite 文件导入）')
+    throw new Error('账单数据缺少 data_b64 字段')
   }
   let bytes: Uint8Array
   try {
     bytes = b64ToUint8(json.data_b64)
   } catch (e: any) {
-    throw new Error(`快照里的 data_b64 不是有效 Base64：${String(e?.message ?? e)}`)
+    throw new Error(`账单数据里的 data_b64 不是有效 Base64：${String(e?.message ?? e)}`)
   }
-  return { bytes, exportedAt: typeof json.exported_at === 'string' ? json.exported_at : undefined, legacy }
+  return { bytes, exportedAt: typeof json.exported_at === 'string' ? json.exported_at : undefined }
 }
