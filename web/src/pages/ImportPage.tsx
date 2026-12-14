@@ -34,6 +34,8 @@ export default function ImportPage() {
   const dirInputRef = useRef<HTMLInputElement>(null)
   const [files, setFiles] = useState<FileState[]>([])
   const [owner, setOwner] = useState('')
+  const [ownerPromptOpen, setOwnerPromptOpen] = useState(false)
+  const [ownerDraft, setOwnerDraft] = useState('')
   const [activeFileIdx, setActiveFileIdx] = useState(0)
   const [preview, setPreview] = useState<PreviewRow[]>([])
   const [importing, setImporting] = useState(false)
@@ -128,9 +130,11 @@ export default function ImportPage() {
     setPreview([])
   }
 
-  const confirmImport = async () => {
+  const performImport = async (ownerToUse: string) => {
     const ready = files.filter(f => f.status === 'ready')
     if (!ready.length) return
+    const usedOwner = ownerToUse.trim()
+    setOwner(usedOwner)
     setImporting(true)
     setLastResult(null)
     const db = await getDB()
@@ -141,7 +145,7 @@ export default function ImportPage() {
     for (const f of ready) {
       const batchId = db.insert(
         'INSERT INTO import_batches(filename, source, owner, created_at, row_count) VALUES (?, ?, ?, ?, ?)',
-        [f.label, f.source, owner || '', new Date().toISOString(), f.rows.length],
+        [f.label, f.source, usedOwner, new Date().toISOString(), f.rows.length],
       )
       let inserted = 0
       let skipped = 0
@@ -155,7 +159,7 @@ export default function ImportPage() {
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [
           row.occurred_at, row.amount, row.direction, row.source, row.counterparty,
           row.description, row.raw_category, row.category, row.subcategory,
-          owner, row.payment_method, row.status, row.order_id, fp, batchId,
+          usedOwner, row.payment_method, row.status, row.order_id, fp, batchId,
           JSON.stringify(row.raw_json),
         ])
         // 导入时就被判为忽略 / 转账的行也留痕，避免「为什么这笔没算进报表」无从回溯
@@ -205,7 +209,18 @@ export default function ImportPage() {
     setFiles([])
     setPreview([])
     setImporting(false)
-    setOwnerFilter(owner)
+    setOwnerFilter(usedOwner)
+  }
+
+  const confirmImport = () => {
+    const ready = files.filter(f => f.status === 'ready')
+    if (!ready.length || importing) return
+    if (!owner.trim()) {
+      setOwnerDraft('')
+      setOwnerPromptOpen(true)
+      return
+    }
+    void performImport(owner)
   }
 
   const activeFile = files[activeFileIdx]
@@ -394,6 +409,74 @@ export default function ImportPage() {
           </button>
         </div>
       </div>
+
+      {/* 未选归属人时的二次确认：已有备选一键选，或自定义 */}
+      {ownerPromptOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          data-testid="owner-prompt"
+          onClick={() => setOwnerPromptOpen(false)}
+        >
+          <div
+            className="card w-full max-w-lg shadow-xl"
+            role="dialog"
+            aria-modal="true"
+            onClick={e => e.stopPropagation()}
+          >
+            <h2 className="text-lg font-semibold">{t("未设置归属人，确定继续导入吗？")}</h2>
+            <p className="text-sm text-muted mt-2">{t("容易忘记：请从已有归属人中选一个，或输入新的归属人。")}</p>
+
+            <div className="mt-4">
+              <div className="text-xs text-muted mb-2">{t("已有备选归属人")}</div>
+              {owners.length ? (
+                <div className="flex flex-wrap gap-2">
+                  {owners.map(o => (
+                    <button
+                      key={o}
+                      type="button"
+                      data-owner={o}
+                      onClick={() => setOwnerDraft(o)}
+                      className={`px-3 py-1 rounded-full text-xs border transition-colors ${
+                        ownerDraft === o ? 'bg-accent on-accent border-accent' : 'bg-bg3 border-rule hover:border-accent'
+                      }`}
+                    >{o}</button>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-xs text-muted">{t("暂无备选归属人，可直接输入新的归属人")}</div>
+              )}
+              <label htmlFor="owner-draft" className="block text-xs text-muted mt-4 mb-1">{t("自定义归属人")}</label>
+              <input
+                id="owner-draft"
+                autoFocus
+                type="text"
+                value={ownerDraft}
+                onChange={e => setOwnerDraft(e.target.value)}
+                placeholder={t("或输入新归属人")}
+                className="w-full"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 mt-6 flex-wrap">
+              <button className="btn" onClick={() => setOwnerPromptOpen(false)}>{t("返回选择")}</button>
+              <button
+                className="btn"
+                onClick={() => { setOwnerPromptOpen(false); void performImport('') }}
+              >{t("不设置归属人，仍要导入")}</button>
+              <button
+                className="btn-primary btn"
+                disabled={!ownerDraft.trim()}
+                onClick={() => {
+                  const chosen = ownerDraft.trim()
+                  setOwner(chosen)
+                  setOwnerPromptOpen(false)
+                  void performImport(chosen)
+                }}
+              >{t("选一个归属人并导入")}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
