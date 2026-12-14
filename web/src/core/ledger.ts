@@ -19,6 +19,7 @@ export interface GroupItem {
   counterparty: string
   last_time: string
   source: string
+  sources: string          // 该对方涉及的全部平台（去重后逗号拼接），避免 MAX(source) 误导
   income: number
   expense: number
   transfer: number
@@ -77,6 +78,7 @@ export async function listGroups(f?: ListFilter, sortBy: 'time' | 'amount' = 'ti
     `SELECT counterparty,
             MAX(occurred_at) as last_time,
             MAX(source) as source,
+            GROUP_CONCAT(DISTINCT source) as sources,
             SUM(CASE WHEN direction = 'income'   THEN amount ELSE 0 END) as income,
             SUM(CASE WHEN direction = 'expense'  THEN amount ELSE 0 END) as expense,
             SUM(CASE WHEN direction = 'transfer' THEN amount ELSE 0 END) as transfer,

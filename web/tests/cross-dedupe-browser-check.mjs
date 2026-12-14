@@ -1,0 +1,215 @@
+// 真实 Chrome 端到端：银行流水「经支付宝/微信支付」的扣款与平台账单重复 → 自动去重
+// 覆盖：命中去重 / 时间超窗不去重 / 幂等 / 撤销恢复 / 分组平台列展示全部平台
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { spawn, spawnSync } from 'node:child_process'
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..')
+const DIST = path.join(ROOT, 'dist')
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'fa-cross-dedupe-'))
+const DB_PATH = path.join(TMP, 'test.db')
+const PORT = 8146
+const CDP_PORT = 9242
+const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+const BLANK = '__test_blank.html'
+
+// 构造一个库：3 笔农行平台扣款，其中 2 笔能在平台账单里找到同金额近时交易，1 笔找不到
+const py = `
+import sqlite3, sys, json
+c = sqlite3.connect(sys.argv[1])
+c.executescript("""
+CREATE TABLE ledger_entries (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, occurred_at TEXT NOT NULL, amount REAL NOT NULL,
+ direction TEXT NOT NULL, source TEXT NOT NULL, counterparty TEXT DEFAULT '',
+ description TEXT DEFAULT '', raw_category TEXT DEFAULT '', category TEXT DEFAULT '',
+ subcategory TEXT DEFAULT '', owner TEXT DEFAULT '', payment_method TEXT DEFAULT '',
+ status TEXT DEFAULT '', order_id TEXT DEFAULT '', fingerprint TEXT NOT NULL UNIQUE,
+ import_batch_id INTEGER, raw_json TEXT DEFAULT '{}');
+CREATE TABLE import_batches (id INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT NOT NULL,
+ source TEXT DEFAULT '', owner TEXT DEFAULT '', created_at TEXT NOT NULL,
+ row_count INTEGER DEFAULT 0, inserted INTEGER DEFAULT 0, skipped INTEGER DEFAULT 0);
+CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT);
+INSERT INTO app_meta VALUES ('fingerprint_alg','fingerprint-v2');
+""")
+# 对方统一叫「测试商户」，验证同对方跨平台聚合时平台列显示全部
+rows = [
+ # id, time, amount, direction, source, counterparty, category, summary
+ (1,'2026-11-14 23:15:48',5.51,'expense','abc','测试商户','日常购物','支付宝'),
+ (2,'2026-11-14 23:15:48',5.51,'expense','alipay','测试商户','日常购物',''),
+ (3,'2026-07-21 17:10:39',12.80,'expense','abc','测试商户','餐饮','微信支付'),
+ (4,'2026-07-21 17:10:38',12.80,'expense','wechat','测试商户','餐饮',''),
+ # 时间差超过阈值：银行扣款应保留为支出
+ (5,'2026-11-01 08:00:00',21.30,'expense','abc','测试商户','日常购物','支付宝'),
+ (6,'2026-11-01 12:47:02',21.30,'expense','alipay','测试商户','日常购物',''),
+ # 银行柜台消费（摘要非平台），不应被动
+ (7,'2026-02-25 11:00:00',10.00,'expense','abc','测试商户','出行',''),
+]
+for (i,t,a,d,src,cp,cat,summary) in rows:
+ raw = json.dumps({'交易摘要': summary} if summary else {}, ensure_ascii=False)
+ c.execute('INSERT INTO ledger_entries (id,occurred_at,amount,direction,source,counterparty,category,fingerprint,raw_json) VALUES (?,?,?,?,?,?,?,?,?)',
+   (i,t,a,d,src,cp,cat,'fp'+str(i),raw))
+c.commit(); c.close()
+`
+const made = spawnSync('C:/Users/99432/.venv/Scripts/python.exe', ['-c', py, DB_PATH], { encoding: 'utf8' })
+assert.equal(made.status, 0, `生成测试库失败: ${made.stderr}`)
+
+const server = http.createServer((req, res) => {
+  let p = decodeURIComponent(new URL(req.url, 'http://x').pathname)
+  if (p === '/' || !path.extname(p)) p = '/index.html'
+  const file = path.join(DIST, p)
+  if (!file.startsWith(DIST) || !fs.existsSync(file)) { res.writeHead(404); return res.end('not found') }
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.mjs': 'text/javascript' }
+  res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream' })
+  fs.createReadStream(file).pipe(res)
+})
+await new Promise(resolve => server.listen(PORT, '127.0.0.1', resolve))
+fs.writeFileSync(path.join(DIST, BLANK), '<!doctype html><meta charset="utf-8"><title>blank</title>')
+
+const chrome = spawn(CHROME, [
+  '--headless=new', '--disable-gpu', '--no-sandbox', '--no-first-run',
+  `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${path.join(TMP, 'profile')}`,
+  '--window-size=1440,1200', 'about:blank',
+], { stdio: 'ignore' })
+
+let ws
+try {
+  let target
+  for (let i = 0; i < 60; i++) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json()
+      target = list.find(t => t.type === 'page')
+      if (target) break
+    } catch {}
+    await new Promise(r => setTimeout(r, 100))
+  }
+  assert.ok(target, 'Chrome CDP 未就绪')
+  ws = new WebSocket(target.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject })
+  let seq = 0
+  const pending = new Map()
+  ws.onmessage = ev => {
+    const msg = JSON.parse(ev.data)
+    if (msg.method === 'Page.javascriptDialogOpening' && msg.params?.type === 'confirm') {
+      ws.send(JSON.stringify({ id: ++seq, method: 'Page.handleJavaScriptDialog', params: { accept: true } }))
+      return
+    }
+    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id) }
+  }
+  const send = (method, params = {}) => new Promise(resolve => {
+    const id = ++seq
+    pending.set(id, resolve)
+    ws.send(JSON.stringify({ id, method, params }))
+  })
+  await send('Page.enable')
+  const evaluate = async expression => {
+    const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+    if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.text)
+    return r.result?.result?.value
+  }
+  const waitFor = async (expr, timeout = 10000) => {
+    const until = Date.now() + timeout
+    while (Date.now() < until) {
+      if (await evaluate(expr)) return true
+      await new Promise(r => setTimeout(r, 150))
+    }
+    return false
+  }
+  const navigate = async url => {
+    await send('Page.navigate', { url: `http://127.0.0.1:${PORT}${url}` })
+    assert.ok(await waitFor('document.readyState === "complete"'), `页面未加载: ${url}`)
+  }
+
+  await navigate(`/${BLANK}`)
+  const b64 = fs.readFileSync(DB_PATH).toString('base64')
+  await evaluate(`(async () => {
+    const bytes = Uint8Array.from(atob('${b64}'), c => c.charCodeAt(0));
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open('flow-analyzer', 1);
+      r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains('sqlite-file')) r.result.createObjectStore('sqlite-file') };
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    });
+    await new Promise((res, rej) => {
+      const tx = db.transaction('sqlite-file', 'readwrite');
+      tx.objectStore('sqlite-file').put(bytes, 'main');
+      tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+    });
+    return true;
+  })()`)
+
+  // 进入应用 → 启动引导会跑一次幂等跨平台去重
+  await navigate('/report')
+  assert.ok(await waitFor('document.body.innerText.includes("总支出")'), '报表未加载')
+
+  // 用报表总支出验证：命中去重的 2 笔被剔除，剩 5.51 + 12.80 + 21.30(超窗未去重) + 21.30 + 10.00 = 70.91
+  const reportText = await evaluate('document.body.innerText')
+  assert.ok(reportText.includes('¥70.91'), `命中去重后总支出应为 70.91: ${reportText.slice(0, 400)}`)
+
+  // 幂等：再次进应用不应二次改动（总支出不变）
+  await navigate('/ledger')
+  await navigate('/report')
+  const again = await evaluate('document.body.innerText')
+  assert.ok(again.includes('¥70.91'), `幂等复跑后总支出应仍为 70.91: ${again.slice(0, 400)}`)
+
+  // 流水页：同对方聚合的平台列应显示全部平台（农业银行 / 支付宝 / 微信）
+  await navigate('/ledger')
+  assert.ok(await waitFor('document.body.innerText.includes("测试商户")'), '流水页未加载')
+  const groupText = await evaluate(`(() => {
+    const tr = [...document.querySelectorAll('tr[data-entry-id]')];
+    return document.body.innerText;
+  })()`)
+  assert.ok(groupText.includes('农业银行'), '分组平台列缺少农业银行')
+  assert.ok(groupText.includes('支付宝'), '分组平台列缺少支付宝')
+  assert.ok(groupText.includes('微信'), '分组平台列缺少微信')
+
+  // 展开分组，银行被去重的那笔应显示「跨平台去重」且有「撤销去重」按钮
+  assert.ok(await evaluate(`(() => {
+    const tr = [...document.querySelectorAll('tr')].find(x => x.textContent.includes('测试商户') && !x.querySelector('[data-entry-id]'));
+    if (!tr) return false; tr.click(); return true;
+  })()`), '未找到测试商户分组行')
+  assert.ok(await waitFor('!!document.querySelector("[data-entry-id=\\"1\\"]")'), '分组未展开')
+  const row1 = await evaluate(`document.querySelector('[data-entry-id="1"]')?.textContent || ''`)
+  assert.ok(row1.includes('跨平台去重'), `银行重复行未标记跨平台去重: ${row1}`)
+  assert.ok(await evaluate(`(() => {
+    const tr = document.querySelector('[data-entry-id="1"]');
+    return [...tr.querySelectorAll('button')].some(b => b.textContent.includes('撤销去重'));
+  })()`), '银行重复行缺少撤销去重按钮')
+
+  // 撤销一笔去重：银行行恢复为支出，金额回到报表
+  assert.ok(await evaluate(`(() => {
+    const tr = document.querySelector('[data-entry-id="1"]');
+    const b = [...tr.querySelectorAll('button')].find(x => x.textContent.includes('撤销去重'));
+    if (!b) return false; b.click(); return true;
+  })()`), '点击撤销去重失败')
+  assert.ok(await waitFor(`document.querySelector('[data-entry-id="1"]')?.textContent.includes('手动') || document.querySelector('[data-entry-id="1"]')?.textContent.includes('支出')`), '撤销后银行行未恢复')
+  await navigate('/report')
+  const afterUndo = await evaluate('document.body.innerText')
+  // 撤销后 reclaim 5.51：70.91 + 5.51 = 76.42
+  assert.ok(afterUndo.includes('¥76.42'), `撤销去重后总支出应为 76.42: ${afterUndo.slice(0, 400)}`)
+  // 再次进入不应把已撤销的行重新去重（restored 标记）
+  await navigate('/ledger')
+  await navigate('/report')
+  const afterUndo2 = await evaluate('document.body.innerText')
+  assert.ok(afterUndo2.includes('¥76.42'), `撤销后复跑不应再次去重，应仍为 76.42: ${afterUndo2.slice(0, 400)}`)
+
+  // 处理记录：有「跨平台重复去重」留痕
+  await navigate('/audit')
+  assert.ok(await waitFor('document.body.innerText.includes("处理记录")'), '处理记录页未加载')
+  assert.ok(await evaluate(`(() => {
+    const tr = [...document.querySelectorAll('tr[data-group]')].find(x => x.getAttribute('data-group') === '测试商户');
+    if (!tr) return false; tr.click(); return true;
+  })()`), '未找到测试商户处理记录分组')
+  assert.ok(await waitFor('!!document.querySelector("[data-log-id]")'), '处理记录分组未展开')
+  const auditText = await evaluate('document.body.innerText')
+  assert.ok(auditText.includes('跨平台重复去重'), `处理记录缺少跨平台去重类型: ${auditText.slice(0, 500)}`)
+  assert.ok(auditText.includes('同金额交易'), '处理记录缺少去重原因说明')
+  assert.ok(auditText.includes('忽略以免重复计入支出'), '处理记录缺少去重原因后半段')
+
+  console.log('Cross-platform dedupe browser check passed: dedupe / idempotent / no-match / platform labels / undo affordance / audit trail')
+} finally {
+  if (ws) ws.close()
+  chrome.kill('SIGKILL')
+  server.close()
+}

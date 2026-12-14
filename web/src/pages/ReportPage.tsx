@@ -13,13 +13,14 @@ type Kind = 'expense' | 'income' | 'combined'
 
 export default function ReportPage() {
   const { t } = useI18n()
-  const { owners, setOwners, ownerFilter, setOwnerFilter } = useApp()
+  const { owners, setOwners, ownerFilter, setOwnerFilter, dbReady } = useApp()
   const [kind, setKind] = useState<Kind>('expense')
   const [grain, setGrain] = useState<PeriodGrain>('month')
   const [rows, setRows] = useState<LedgerEntry[]>([])
 
-  useEffect(() => { listOwners().then(setOwners) }, [])
-  useEffect(() => { listEntries(undefined, 100000).then(r => setRows(r as LedgerEntry[])) }, [])
+  // 等启动去重完成后再读库，避免存量数据首次打开时短暂显示重复金额
+  useEffect(() => { if (dbReady) listOwners().then(setOwners) }, [dbReady])
+  useEffect(() => { if (dbReady) listEntries(undefined, 100000).then(r => setRows(r as LedgerEntry[])) }, [dbReady])
 
   const switchKind = (k: Kind) => {
     setKind(k)

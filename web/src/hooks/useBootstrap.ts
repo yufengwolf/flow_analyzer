@@ -3,6 +3,7 @@
 import { useEffect } from 'react'
 import { getDB } from '@/core/storage'
 import { ensureSeeded } from '@/core/seed'
+import { reconcileCrossDedupe } from '@/core/crossDedupe'
 import { useApp } from '@/store/app'
 
 export function useBootstrap() {
@@ -15,6 +16,8 @@ export function useBootstrap() {
         const db = await getDB()
         if (cancelled) return
         await ensureSeeded()
+        // 存量数据的跨平台去重（幂等；已处理过的行不会二次改动）
+        try { await reconcileCrossDedupe() } catch { /* 去重失败不阻断应用启动 */ }
         // 收集已有 owners
         const rows = db.exec(
           "SELECT DISTINCT owner FROM ledger_entries WHERE owner IS NOT NULL AND owner != '' ORDER BY owner",

@@ -7,6 +7,7 @@ import { logChange } from '@/core/audit'
 import { detectAndParse, isBillFile } from '@/core/parsers/detect'
 import { classifyRows } from '@/core/classify'
 import { reconcileRefunds } from '@/core/refunds'
+import { reconcileCrossDedupe } from '@/core/crossDedupe'
 import type { ParsedRow } from '@/core/parsers/detect'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
@@ -205,11 +206,22 @@ export default function ImportPage() {
       refundMsg = ' · 退款对账失败（流水已导入，可重新导入该账单重试）'
     }
 
+    // 跨平台重复对账：农行「经支付宝/微信/抖音支付」的扣款，若平台账单已有同金额近时交易则忽略银行重复行
+    let dedupeMsg = ''
+    try {
+      const dr = await reconcileCrossDedupe()
+      if (dr.deduped) {
+        dedupeMsg = ` · 跨平台重复 ${dr.deduped} 笔已去重（银行扣款与平台账单同笔，¥${dr.totalAmount.toFixed(2)}）`
+      }
+    } catch (e) {
+      dedupeMsg = ' · 跨平台去重失败（可在处理记录中查看）'
+    }
+
     // 刷新 owners
     const ownersNow = db.exec("SELECT DISTINCT owner FROM ledger_entries WHERE owner IS NOT NULL AND owner != '' ORDER BY owner")
     setOwners(ownersNow.map(r => r.owner as string))
 
-    setLastResult(`✅ 导入完成：新增 ${totalInserted} 条，重复跳过 ${totalSkipped} 条${refundMsg}`)
+    setLastResult(`✅ 导入完成：新增 ${totalInserted} 条，重复跳过 ${totalSkipped} 条${refundMsg}${dedupeMsg}`)
     setImportResultOpen(true)
     setFiles([])
     setPreview([])

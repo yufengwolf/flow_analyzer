@@ -8,6 +8,7 @@ export type AuditAction =
   | 'manual_ignore' | 'manual_transfer' | 'manual_expense' | 'manual_income'
   | 'manual_restore'
   | 'refund_net' | 'refund_ignore' | 'refund_standalone'
+  | 'cross_dedup' | 'cross_dedup_restore'
   | 'family_ignore' | 'reclassify' | 'delete' | 'batch_delete'
 
 export interface ChangeSnapshot {
@@ -49,7 +50,8 @@ export interface LogInput {
 
 const ACTIONS: AuditAction[] = [
   'manual_ignore', 'manual_transfer', 'manual_expense', 'manual_income', 'manual_restore',
-  'refund_net', 'refund_ignore', 'refund_standalone', 'family_ignore', 'reclassify', 'delete', 'batch_delete',
+  'refund_net', 'refund_ignore', 'refund_standalone', 'cross_dedup', 'cross_dedup_restore',
+  'family_ignore', 'reclassify', 'delete', 'batch_delete',
 ]
 
 const DELETE_ACTIONS = new Set<AuditAction>(['delete', 'batch_delete'])
@@ -137,6 +139,7 @@ export interface ChangeGroup {
   last_entry_time: string
   manual: number
   refund: number
+  dedup: number
   family: number
   deletes: number
   actions: string
@@ -187,6 +190,7 @@ export async function listChangeGroups(f: ChangeFilter = {}, page = 1, pageSize 
             MAX(occurred_at) AS last_entry_time,
             SUM(CASE WHEN action LIKE 'manual_%' THEN 1 ELSE 0 END) AS manual,
             SUM(CASE WHEN action LIKE 'refund_%' THEN 1 ELSE 0 END) AS refund,
+            SUM(CASE WHEN action LIKE 'cross_dedup%' THEN 1 ELSE 0 END) AS dedup,
             SUM(CASE WHEN action = 'family_ignore' THEN 1 ELSE 0 END) AS family,
             SUM(CASE WHEN action IN ('delete','batch_delete') THEN 1 ELSE 0 END) AS deletes,
             GROUP_CONCAT(DISTINCT action) AS actions

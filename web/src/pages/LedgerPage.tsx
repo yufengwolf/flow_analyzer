@@ -7,11 +7,26 @@ import {
   getEntry, type GroupItem,
 } from '@/core/ledger'
 import { markEntry, markEntries, restoreEntry } from '@/core/audit'
+import { crossDedupeMetaOf, restoreCrossDedup } from '@/core/crossDedupe'
 import type { LedgerEntry } from '@/core/types'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
 
 interface ExpandedGroup { counterparty: string; rows: LedgerEntry[] }
+
+// 平台 source → 中文标签（兼容历史中文 source）
+function sourceLabel(src: string): string {
+  const v = String(src || '').toLowerCase()
+  if (v === 'alipay' || v === '支付宝') return '支付宝'
+  if (v === 'wechat' || v === '微信') return '微信'
+  if (v === 'jd' || v === '京东') return '京东'
+  if (v === 'abc' || v === '农业银行') return '农业银行'
+  return src || '-'
+}
+function allSourceLabels(sources: string | undefined): string {
+  if (!sources) return '-'
+  return sources.split(',').map(s => sourceLabel(s.trim())).filter(Boolean).join(' / ')
+}
 
 // 退款对账留下的修改标记：净额化的原支出有 note，退款行有 action
 interface ModifyMark { kind: 'net' | 'refund'; text: string; full: string }
@@ -47,7 +62,7 @@ function getManualMark(r: LedgerEntry): { direction: string; reason: string } | 
 export default function LedgerPage() {
   const { t } = useI18n()
   const location = useLocation()
-  const { owners, setOwners, ownerFilter, setOwnerFilter } = useApp()
+  const { owners, setOwners, ownerFilter, setOwnerFilter, dbReady } = useApp()
   const [groups, setGroups] = useState<GroupItem[]>([])
   const [total, setTotal] = useState(0)
   const [expanded, setExpanded] = useState<ExpandedGroup[]>([])
@@ -78,7 +93,7 @@ export default function LedgerPage() {
     setExpanded([])
   }, [ownerFilter, direction, category, source, keyword, sortBy, sortDir, page])
 
-  useEffect(() => { loadGroups() }, [loadGroups])
+  useEffect(() => { if (dbReady) loadGroups() }, [dbReady, loadGroups])
 
   // 从「处理记录」点过来：自动展开对方分组并滚动定位到那笔流水
   useEffect(() => {
@@ -310,7 +325,7 @@ export default function LedgerPage() {
                     </td>
                     <td className="font-medium">{g.counterparty || '(未知)'}</td>
                     <td className="text-xs text-muted">{formatDateTime(g.last_time)}</td>
-                    <td className="text-xs">{g.source}</td>
+                    <td className="text-xs">{allSourceLabels(g.sources || g.source)}</td>
                     <td className="text-right font-mono text-accent">
                       {g.income > 0 ? formatAmount(g.income) : <span className="text-muted">-</span>}
                     </td>
@@ -332,6 +347,7 @@ export default function LedgerPage() {
                   {expandedGroup && expandedGroup.rows.map(r => {
                     const manual = getManualMark(r)
                     const refundMark = getModifyMark(r)
+                    const dedupMark = crossDedupeMetaOf(r)
                     return (
                     <tr key={r.id} data-entry-id={r.id} className="bg-bg3/30 text-xs">
                       <td onClick={e => e.stopPropagation()}>
@@ -343,7 +359,9 @@ export default function LedgerPage() {
                         />
                       </td>
                       <td className="pl-6 text-muted">{formatDateTime(r.occurred_at)}</td>
-                      <td colSpan={2} className="text-muted truncate max-w-[260px]" title={r.description}>{r.description || r.raw_category}</td>
+                      <td colSpan={2} className="text-muted truncate max-w-[260px]" title={r.description}>
+                        <span className="text-blue mr-1">[{sourceLabel(r.source)}]</span>{r.description || r.raw_category}
+                      </td>
                       <td className={directionColor(r.direction)}>{t(formatDirection(r.direction))}</td>
                       <td className={`text-right font-mono ${directionColor(r.direction)}`}>{formatAmount(r.amount)}</td>
                       <td></td>
@@ -351,6 +369,10 @@ export default function LedgerPage() {
                       {manual ? (
                         <td className="text-xs truncate max-w-[210px] text-amber" title={t(manual.reason) || ''}>
                           {t('手动')}·{t(formatDirection(manual.direction))}
+                        </td>
+                      ) : dedupMark && !dedupMark.restored ? (
+                        <td className="text-xs truncate max-w-[210px] text-blue" title={t('与平台账单重复，已忽略银行扣款')}>
+                          {t('跨平台去重')}·{dedupMark.platform}
                         </td>
                       ) : refundMark ? (
                         <td className={`text-xs truncate max-w-[210px] ${refundMark.kind === 'net' ? 'text-accent2' : 'text-muted'}`} title={refundMark.full}>{refundMark.text}</td>
@@ -361,6 +383,10 @@ export default function LedgerPage() {
                           {manual ? (
                             <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销标记为处理前方向')} onClick={async () => { await restoreEntry(r.id); setMsg(t('已撤销人工标记')); await reloadKeepingExpanded() }}>
                               <Undo2 size={13} />{t('撤销')}
+                            </button>
+                          ) : dedupMark && !dedupMark.restored ? (
+                            <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销跨平台去重，恢复银行原始交易')} onClick={async () => { await restoreCrossDedup(r.id); setMsg(t('已撤销去重，恢复原始交易')); await reloadKeepingExpanded() }}>
+                              <Undo2 size={13} />{t('撤销去重')}
                             </button>
                           ) : (
                             <>

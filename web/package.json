@@ -10,6 +10,8 @@
     "check:import-owner-prompt": "node tests/import-owner-prompt-browser-check.mjs",
     "check:mobile-layout": "node tests/mobile-layout-check.mjs",
     "check:abc-pdf": "node tests/abc-pdf-browser-check.mjs",
+    "check:cross-dedupe": "node tests/cross-dedupe-browser-check.mjs",
+    "check:real-dedupe": "node tests/real-cross-dedupe.mjs",
     "lint": "oxlint",
     "preview": "vite preview"
   },

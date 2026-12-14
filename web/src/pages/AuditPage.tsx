@@ -6,12 +6,14 @@ import {
   listChanges, listChangeGroups, countActions, restoreEntry,
   type ChangeRecord, type ChangeGroup,
 } from '@/core/audit'
+import { restoreCrossDedup } from '@/core/crossDedupe'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
 
 const ACTIONS = [
   'manual_ignore', 'manual_transfer', 'manual_expense', 'manual_income', 'manual_restore',
   'refund_net', 'refund_ignore', 'refund_standalone',
+  'cross_dedup', 'cross_dedup_restore',
   'family_ignore', 'reclassify', 'delete', 'batch_delete',
 ]
 
@@ -24,6 +26,8 @@ const ACTION_LABEL: Record<string, string> = {
   refund_net: '退款冲减',
   refund_ignore: '退款忽略',
   refund_standalone: '独立退款待配对',
+  cross_dedup: '跨平台重复去重',
+  cross_dedup_restore: '撤销去重',
   family_ignore: '家庭内部往来忽略',
   reclassify: '重分类',
   delete: '删除流水',
@@ -34,6 +38,7 @@ const ACTION_TONE: Record<string, string> = {
   manual_ignore: 'text-amber', manual_transfer: 'text-blue', manual_expense: 'text-accent2',
   manual_income: 'text-accent', manual_restore: 'text-accent',
   refund_net: 'text-accent2', refund_ignore: 'text-muted', refund_standalone: 'text-amber',
+  cross_dedup: 'text-blue', cross_dedup_restore: 'text-accent',
   family_ignore: 'text-amber', reclassify: 'text-blue', delete: 'text-accent2', batch_delete: 'text-accent2',
 }
 
@@ -95,10 +100,17 @@ export default function AuditPage() {
     })
   }
 
-  const doRestore = async (id: number | null, counterparty: string) => {
-    if (id == null || !confirm(t('确定撤销这笔流水的人工标记？处理记录会保留。'))) return
-    await restoreEntry(id)
-    setMsg(t('已撤销人工标记'))
+  const doRestore = async (id: number | null, counterparty: string, action: string) => {
+    if (id == null) return
+    if (action === 'cross_dedup') {
+      if (!confirm(t('确定撤销这笔跨平台去重？银行扣款会恢复为支出，可能再次计入报表。'))) return
+      await restoreCrossDedup(id)
+      setMsg(t('已撤销去重，恢复原始交易'))
+    } else {
+      if (!confirm(t('确定撤销这笔流水的人工标记？处理记录会保留。'))) return
+      await restoreEntry(id)
+      setMsg(t('已撤销人工标记'))
+    }
     await load()
     await loadGroupRows(counterparty)
   }
@@ -120,6 +132,7 @@ export default function AuditPage() {
     const parts: string[] = []
     if (g.manual) parts.push(`${t('手动')} ${g.manual}`)
     if (g.refund) parts.push(`${t('退款处理')} ${g.refund}`)
+    if (g.dedup) parts.push(`${t('跨平台去重')} ${g.dedup}`)
     if (g.family) parts.push(`${t('家庭内部往来忽略')} ${g.family}`)
     if (g.deletes) parts.push(`${t('删除')} ${g.deletes}`)
     return parts.length ? parts.join(' · ') : '-'
@@ -139,10 +152,11 @@ export default function AuditPage() {
 
       {msg && <div className="card mb-4 text-sm text-accent">{msg}</div>}
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 mb-6">
         <div className="card"><div className="text-muted text-xs mb-1">{t('全部处理')}</div><div className="text-2xl font-bold">{[...counts.values()].reduce((n, c) => n + c, 0)}</div></div>
         <div className="card"><div className="text-muted text-xs mb-1">{t('人工标记')}</div><div className="text-2xl font-bold text-amber">{manualCount}</div></div>
         <div className="card"><div className="text-muted text-xs mb-1">{t('退款处理')}</div><div className="text-2xl font-bold text-accent2">{refundCount}</div></div>
+        <div className="card"><div className="text-muted text-xs mb-1">{t('跨平台去重')}</div><div className="text-2xl font-bold text-blue">{counts.get('cross_dedup') ?? 0}</div></div>
         <div className="card"><div className="text-muted text-xs mb-1">{t('家庭内部往来忽略')}</div><div className="text-2xl font-bold text-blue">{counts.get('family_ignore') ?? 0}</div></div>
       </div>
 
@@ -214,9 +228,9 @@ export default function AuditPage() {
                                 row={r}
                                 showCounterparty={false}
                                 isOpen={openedLogs.has(r.id)}
-                                canRestore={r.action.startsWith('manual_') && r.action !== 'manual_restore' && r.entry_id != null}
+                                canRestore={(r.action.startsWith('manual_') && r.action !== 'manual_restore' || r.action === 'cross_dedup') && r.entry_id != null}
                                 onToggle={() => toggleLog(r.id)}
-                                onRestore={() => doRestore(r.entry_id, g.counterparty)}
+                                onRestore={() => doRestore(r.entry_id, g.counterparty, r.action)}
                                 onLocate={() => navigate(`/ledger?entry=${r.entry_id}`)}
                                 actionLabel={t(ACTION_LABEL[r.action] || r.action)}
                                 actionTone={ACTION_TONE[r.action] || 'text-ink'}
