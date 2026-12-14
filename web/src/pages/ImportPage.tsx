@@ -61,7 +61,7 @@ export default function ImportPage() {
       source: '', sourceLabel: '', rows: [],
     }))
     if (!filtered.length) {
-      setLastResult(`⚠️ 文件夹里没找到账单文件（.xlsx / .xlsm / .csv），共忽略 ${skippedCount} 个其他文件`)
+      setLastResult(`⚠️ 文件夹里没找到账单文件（.xlsx / .xlsm / .csv / .pdf），共忽略 ${skippedCount} 个其他文件`)
       return
     }
 
@@ -237,7 +237,7 @@ export default function ImportPage() {
   return (
     <div className="px-[5%] py-6">
       <h1 className="text-2xl font-bold mb-1">{t("📥 导入账单")}</h1>
-      <p className="text-muted mb-6">{t("支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv），可自动识别平台。可单文件多选，也可直接选文件夹批量导入。")}</p>
+      <p className="text-muted mb-6">{t("支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv）及农业银行 PDF 明细，可自动识别平台。可单文件多选，也可直接选文件夹批量导入。")}</p>
 
       {/* 归属人 */}
       <div className="card mb-6">
@@ -282,7 +282,7 @@ export default function ImportPage() {
               ref={fileInputRef}
               type="file"
               multiple
-              accept=".xlsx,.xlsm,.csv,.XLSX,.CSV"
+              accept=".xlsx,.xlsm,.csv,.pdf,.XLSX,.CSV,.PDF"
               onChange={e => { handleFiles(e.target.files, false); e.target.value = '' }}
               className="hidden"
             />
@@ -308,7 +308,7 @@ export default function ImportPage() {
           >
             <Upload size={32} className="mx-auto mb-3 opacity-50" />
             <div>{t("点击选择文件，或拖拽到此处")}</div>
-            <div className="text-xs mt-2 opacity-70">{t("支持 .xlsx / .xlsm / .csv，可多选")}</div>
+            <div className="text-xs mt-2 opacity-70">{t("支持 .xlsx / .xlsm / .csv / .pdf，可多选")}</div>
           </div>
         ) : (
           <div className="space-y-2">

@@ -3,6 +3,7 @@
 
 import { read, utils } from 'xlsx'
 import { PLATFORMS, matchParser, parseRows, type ParsedRow, type PlatformSpec } from './spec'
+import { ABC_LABEL, ABC_SOURCE, parseAbcPdf } from './abcPdf'
 
 export interface ParseResult {
   source: string | null
@@ -25,7 +26,7 @@ export type { ParsedRow } from './spec'
 export function isBillFile(name: string): boolean {
   if (!name) return false
   if (name.startsWith('~$') || name.startsWith('.')) return false
-  return /\.(xlsx|xlsm|csv)$/i.test(name)
+  return /\.(xlsx|xlsm|csv|pdf)$/i.test(name)
 }
 
 // ===== normalize —— 和 spec.ts 对齐（全角转半角 + 去不可见字符）=====
@@ -139,6 +140,25 @@ export async function detectAndParse(
   buffer: ArrayBuffer,
   sourceHint = '',
 ): Promise<ParseResult> {
+  if (filename.toLowerCase().endsWith('.pdf')) {
+    try {
+      const parsed = await parseAbcPdf(buffer)
+      return {
+        source: ABC_SOURCE,
+        label: ABC_LABEL,
+        filename,
+        columns: ['交易日期', '交易时间', '交易摘要', '交易金额', '本次余额', '对手信息', '日志号', '交易渠道', '交易附言'],
+        skipped: 0,
+        rows: parsed.rows,
+      }
+    } catch (e: any) {
+      return {
+        source: null, label: '', filename, columns: [], skipped: 0, rows: [],
+        message: String(e?.message ?? e),
+      }
+    }
+  }
+
   let columns: string[] = []
   let rows: string[][] = []
   try {

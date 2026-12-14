@@ -9,6 +9,7 @@
     "test": "node tests/p0.test.mjs && node tests/report-views.test.mjs && node tests/audit.test.mjs",
     "check:import-owner-prompt": "node tests/import-owner-prompt-browser-check.mjs",
     "check:mobile-layout": "node tests/mobile-layout-check.mjs",
+    "check:abc-pdf": "node tests/abc-pdf-browser-check.mjs",
     "lint": "oxlint",
     "preview": "vite preview"
   },
@@ -22,6 +23,7 @@
     "jszip": "^3.10.2",
     "lucide-react": "^1.91.0",
     "papaparse": "^5.7.1",
+    "pdfjs-dist": "^4.10.38",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.7",
