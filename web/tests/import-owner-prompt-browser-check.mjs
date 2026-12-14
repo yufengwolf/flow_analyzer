@@ -135,6 +135,13 @@ try {
     input.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
   })()`)
+  const expectResultModal = async () => {
+    assert.ok(await waitFor('!!document.querySelector(\'[data-testid="import-result"]\')'), '导入完成未弹窗')
+    const text = await evaluate('document.querySelector(\'[data-testid="import-result"]\').innerText')
+    for (const marker of ['账单已导入', '新增', '查看报表', '继续导入']) {
+      assert.ok(text.includes(marker), `结果弹窗缺少「${marker}」: ${text}`)
+    }
+  }
   const setInput = (selector, value) => evaluate(`(() => {
     const el = document.querySelector(${JSON.stringify(selector)});
     if (!el) return false;
@@ -171,6 +178,8 @@ try {
   assert.equal(await evaluate(`document.querySelector('#owner-draft').value`), '妈妈', '点备选后输入框未同步')
   assert.ok(await clickText('选一个归属人并导入'), '未找到「选一个归属人并导入」按钮')
   assert.ok(await waitFor('document.body.innerText.includes("导入完成")'), '备选归属人导入未完成')
+  await expectResultModal()
+  assert.ok(await clickText('继续导入'), '结果弹窗未找到继续导入')
   assert.equal(await readOwner('备选商家'), '妈妈', '备选归属人未写入流水')
 
   // 2. 自定义归属人：重新进入页面（owner 状态清空）→ 输入新名字 → 导入落库
@@ -182,6 +191,8 @@ try {
   assert.ok(await setInput('#owner-draft', '我自己'), '自定义归属人输入失败')
   assert.ok(await clickText('选一个归属人并导入'), '自定义确认按钮未找到')
   assert.ok(await waitFor('document.body.innerText.includes("导入完成")'), '自定义归属人导入未完成')
+  await expectResultModal()
+  assert.ok(await clickText('继续导入'), '结果弹窗未找到继续导入')
   assert.equal(await readOwner('自定义商家'), '我自己', '自定义归属人未写入流水')
 
   // 3. 明确跳过：选「不设置归属人，仍要导入」→ 空归属人落库
@@ -192,6 +203,8 @@ try {
   assert.ok(await waitFor('!!document.querySelector(\'[data-testid="owner-prompt"]\')'), '第三次未弹二次确认')
   assert.ok(await clickText('不设置归属人，仍要导入'), '未找到跳过归属人按钮')
   assert.ok(await waitFor('document.body.innerText.includes("导入完成")'), '跳过归属人导入未完成')
+  await expectResultModal()
+  assert.ok(await clickText('继续导入'), '结果弹窗未找到继续导入')
   assert.equal(await readOwner('无主商家'), '', '跳过路径不应写入归属人')
 
   // 4. 已选归属人时不再打扰：直接在输入框填好 → 点确认直接导入
@@ -203,9 +216,13 @@ try {
   await new Promise(r => setTimeout(r, 500))
   assert.ok(!(await evaluate(`!!document.querySelector('[data-testid="owner-prompt"]')`)), '已填归属人不应再弹确认')
   assert.ok(await waitFor('document.body.innerText.includes("导入完成")'), '已填归属人导入未完成')
+  await expectResultModal()
+  assert.ok(await clickText('查看报表'), '结果弹窗未找到查看报表')
+  assert.equal(await evaluate('location.pathname'), '/report', '查看报表未跳转到报表页')
+  assert.ok(await waitFor('document.body.innerText.includes("总支出")'), '报表页未加载')
   assert.equal(await readOwner('直填商家'), '直接填写', '顶部归属人未写入流水')
 
-  console.log('Import owner prompt browser check passed: candidate / custom / skip / no-prompt-when-set')
+  console.log('Import owner prompt browser check passed: candidate / custom / skip / no-prompt-when-set / result modal')
 } finally {
   if (ws) ws.close()
   chrome.kill('SIGKILL')

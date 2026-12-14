@@ -1,4 +1,5 @@
 import { useRef, useState, useCallback } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { Upload, FolderOpen, User, Search, Check, AlertCircle, FileText, X } from 'lucide-react'
 import { useApp } from '@/store/app'
 import { getDB } from '@/core/storage'
@@ -30,6 +31,7 @@ interface FileState {
 
 export default function ImportPage() {
   const { t } = useI18n()
+  const navigate = useNavigate()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const dirInputRef = useRef<HTMLInputElement>(null)
   const [files, setFiles] = useState<FileState[]>([])
@@ -40,6 +42,7 @@ export default function ImportPage() {
   const [preview, setPreview] = useState<PreviewRow[]>([])
   const [importing, setImporting] = useState(false)
   const [lastResult, setLastResult] = useState<string | null>(null)
+  const [importResultOpen, setImportResultOpen] = useState(false)
   const { owners, setOwners, setOwnerFilter } = useApp()
 
   const handleFiles = async (fileList: FileList | null, fromFolder = false) => {
@@ -137,6 +140,7 @@ export default function ImportPage() {
     setOwner(usedOwner)
     setImporting(true)
     setLastResult(null)
+    setImportResultOpen(false)
     const db = await getDB()
     let totalInserted = 0
     let totalSkipped = 0
@@ -206,6 +210,7 @@ export default function ImportPage() {
     setOwners(ownersNow.map(r => r.owner as string))
 
     setLastResult(`✅ 导入完成：新增 ${totalInserted} 条，重复跳过 ${totalSkipped} 条${refundMsg}`)
+    setImportResultOpen(true)
     setFiles([])
     setPreview([])
     setImporting(false)
@@ -473,6 +478,33 @@ export default function ImportPage() {
                   void performImport(chosen)
                 }}
               >{t("选一个归属人并导入")}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 导入完成后的下一步引导 */}
+      {importResultOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          data-testid="import-result"
+          onClick={() => setImportResultOpen(false)}
+        >
+          <div
+            className="card w-full max-w-md shadow-xl"
+            role="dialog"
+            aria-modal="true"
+            onClick={e => e.stopPropagation()}
+          >
+            <h2 className="text-lg font-semibold">{t("账单已导入")}</h2>
+            <p className="text-sm text-accent mt-3">{lastResult}</p>
+            <p className="text-sm text-muted mt-2">{t("要现在去看报表，还是继续导入其他账单？")}</p>
+            <div className="flex justify-end gap-2 mt-6 flex-wrap">
+              <button className="btn" onClick={() => setImportResultOpen(false)}>{t("继续导入")}</button>
+              <button
+                className="btn-primary btn"
+                onClick={() => { setImportResultOpen(false); navigate('/report') }}
+              >{t("查看报表")}</button>
             </div>
           </div>
         </div>
