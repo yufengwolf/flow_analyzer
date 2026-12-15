@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import type { LedgerEntry } from '@/core/types'
 import { buildReport, type OwnerReport } from '@/core/reports'
 import { buildInsights, type SpendingInsights } from '@/core/insights'
+import type { PeriodGrain } from '@/core/analytics'
 import { formatAmount } from '@/utils/format'
 import { useI18n } from '@/i18n'
 import { TrendingUp, PieChart as PieIcon, BarChart3, Users, Flame, CalendarDays, Clock3, Store, Receipt, Sparkles } from 'lucide-react'
@@ -11,7 +12,7 @@ import {
   buildPieOption, MetricCard, CategoryTreeTable,
 } from './ui'
 
-export type ExpenseGrain = 'month' | 'year'
+export type ExpenseGrain = PeriodGrain
 
 export default function ExpenseReport({ rows, owner, grain }: { rows: LedgerEntry[]; owner: string; grain: ExpenseGrain }) {
   const { t } = useI18n()
@@ -90,7 +91,7 @@ export default function ExpenseReport({ rows, owner, grain }: { rows: LedgerEntr
         <div className="card">
           <div className="flex items-center gap-2 mb-3">
             <TrendingUp size={16} className="text-accent" />
-            <div className="font-semibold">{t('支出趋势')}（{grain === 'month' ? t('按月') : t('按年')}）</div>
+            <div className="font-semibold">{t('支出趋势')}（{grain === 'day' ? t('按日') : grain === 'year' ? t('按年') : t('按月')}）</div>
           </div>
           {report.periods.length ? (
             <ReactEChartsCore option={trendOption} style={{ height: 260 }} echarts={echarts} />

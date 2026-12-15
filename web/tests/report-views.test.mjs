@@ -70,6 +70,15 @@ try {
   const scoped = buildIncomeAnalytics(ownerRows, '配偶')
   assert.equal(scoped.total, 700, '归属人筛选应只统计该成员收入')
 
+  // 综合视图按范围切换粒度：全部年份按年，单一年份按月/日
+  const balYear = buildBalanceAnalytics(ownerRows, '', 'year')
+  assert.equal(balYear.grain, 'year')
+  assert.deepEqual(balYear.periods.map(p => p.key), ['2026'], '按年聚合只应出现一个年份')
+  const balDay = buildBalanceAnalytics(rows, '', 'day')
+  assert.equal(balDay.grain, 'day')
+  assert.equal(balDay.periods.length, 6, '按日应聚合出 6 个有收支的日期')
+  assert.equal(balDay.periods[0].key, '2026-01-05')
+
   // 支出页与综合页口径必须一致：退款行即使带负号也按冲减处理
   const reportsOut = path.join(tmp, 'reports.cjs')
   await build({
@@ -82,8 +91,27 @@ try {
     const expense = buildReport(withRefund, { grain: 'month', kind: 'expense' })
     assert.equal(parseFloat(expense.total), 400, `退款金额 ${refundAmount} 时支出口径应为 400`)
   }
+  const dayReport = buildReport(rows, { grain: 'day', kind: 'expense' })
+  assert.deepEqual(dayReport.periods.map(p => p.key), ['2026-01-06', '2026-01-07', '2026-02-07'], '日粒度支出应落在三个日期')
 
-  console.log('Report view analytics tests passed: income ranking / stability / balance / owner scope / refund sign')
+  // 顶层范围：默认最近一年、历史年份可切、全部年份累计
+  const scopeOut = path.join(tmp, 'scope.cjs')
+  await build({
+    entryPoints: [path.join(root, 'src/core/reportScope.ts')],
+    outfile: scopeOut, bundle: true, platform: 'node', format: 'cjs', target: 'node20', logLevel: 'silent',
+  })
+  const { yearOptions, defaultScope, scopeRows, grainFor, periodLabelFor, ALL_YEARS } = require(scopeOut)
+  const multiYear = [...rows, row(9, '2025-06-01 10:00:00', 999, 'expense', '去年商店')]
+  assert.deepEqual(yearOptions(multiYear), ['2026', '2025'], '年份倒序，最近一年在前')
+  assert.equal(defaultScope(multiYear), '2026')
+  assert.equal(scopeRows(multiYear, '2026').length, 7, '单一年份只保留该年的流水')
+  assert.equal(scopeRows(multiYear, ALL_YEARS).length, 8, '全部年份保留所有流水')
+  assert.equal(grainFor('2026', 'day'), 'day', '单一年份可细化到日')
+  assert.equal(grainFor(ALL_YEARS, 'day'), 'year', '全部年份强制按年')
+  assert.equal(periodLabelFor('2026-01', 'month'), '1 月')
+  assert.deepEqual(yearOptions([]).length, 1, '空库也应给出可选年份')
+
+  console.log('Report view analytics tests passed: income ranking / stability / balance / scope / day grain / owner / refund sign')
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }

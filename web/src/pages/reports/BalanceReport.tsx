@@ -1,8 +1,7 @@
 // 综合视图：回答「收支是否平衡、钱留在哪里」
 import { useMemo } from 'react'
 import ReactEChartsCore from 'echarts-for-react/lib/core'
-import { buildBalanceAnalytics } from '@/core/analytics'
-import type { FlowPoint } from '@/core/analytics'
+import type { BalanceAnalytics, FlowPoint, PeriodGrain } from '@/core/analytics'
 import { buildReport } from '@/core/reports'
 import type { LedgerEntry } from '@/core/types'
 import { formatAmount } from '@/utils/format'
@@ -13,9 +12,17 @@ import {
   MetricCard, CategoryTreeTable,
 } from './ui'
 
-export default function BalanceReport({ rows, owner }: { rows: LedgerEntry[]; owner: string }) {
+export default function BalanceReport({
+  rows, owner, grain, analytics, isAllYears,
+}: {
+  rows: LedgerEntry[]
+  owner: string
+  grain: PeriodGrain
+  analytics: BalanceAnalytics
+  isAllYears: boolean
+}) {
   const { t } = useI18n()
-  const b = useMemo(() => buildBalanceAnalytics(rows, owner), [rows, owner])
+  const b = analytics
   const expenseReport = useMemo(
     () => buildReport(rows as any, { grain: 'month', kind: 'expense', owner }),
     [rows, owner],
@@ -125,6 +132,8 @@ export default function BalanceReport({ rows, owner }: { rows: LedgerEntry[]; ow
     ],
   }), [sources, t])
 
+  const unit = grain === 'year' ? t('个年份') : grain === 'day' ? t('天') : t('个月')
+  const periodNoun = grain === 'year' ? t('年份') : grain === 'day' ? t('日期') : t('月份')
   const netTone = b.net >= 0 ? 'income' as const : 'expense' as const
   const expenseTotal = parseFloat(expenseReport.total || '0')
   const incomeTotal = parseFloat(incomeReport.total || '0')
@@ -145,7 +154,7 @@ export default function BalanceReport({ rows, owner }: { rows: LedgerEntry[]; ow
             <>
               {t('本期收入')} <b className="text-accent">¥{formatAmount(b.income)}</b>，{t('支出')} <b className="text-accent2">¥{formatAmount(b.expense)}</b>，
               {t('净结余')} <b className={netTone === 'income' ? 'text-accent' : 'text-accent2'}>¥{formatAmount(b.net)}</b>（{b.rate}%）。
-              {t('其中')} <b>{b.surplusMonths}</b> {t('个月盈余、')}<b>{b.deficitMonths}</b> {t('个月赤字')}；
+              {t('其中')} <b>{b.surplusMonths}</b> {periodNoun}{t('盈余、')}<b>{b.deficitMonths}</b> {periodNoun}{t('赤字')}；
               {b.bestMonth && <> {t('最大盈余')} {b.bestMonth.key} <b className="text-accent">¥{formatAmount(b.bestMonth.net)}</b>。</>}
               {b.worstMonth && <> {t('最大赤字')} {b.worstMonth.key} <b className="text-accent2">¥{formatAmount(Math.abs(b.worstMonth.net))}</b>。</>}
             </>
@@ -157,8 +166,10 @@ export default function BalanceReport({ rows, owner }: { rows: LedgerEntry[]; ow
       <div className="card mb-6">
         <div className="flex items-center gap-2 mb-3">
           <TrendingUp size={16} className="text-accent" />
-          <div className="font-semibold">{t('月度净结余与累计结余')}</div>
-          <span className="text-xs text-muted">{t('柱为当月盈亏，线为累计')}</span>
+          <div className="font-semibold">
+            {grain === 'year' ? t('年度净结余与累计结余') : grain === 'day' ? t('每日净结余与累计结余') : t('月度净结余与累计结余')}
+          </div>
+          <span className="text-xs text-muted">{t('柱为当期盈亏，线为累计')}</span>
         </div>
         {b.periods.length ? (
           <ReactEChartsCore option={trendOption} style={{ height: 280 }} echarts={echarts} />
@@ -167,43 +178,45 @@ export default function BalanceReport({ rows, owner }: { rows: LedgerEntry[]; ow
 
       {/* 盈亏节奏 */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-        <MetricCard label={t('盈余月')} value={`${b.surplusMonths} ${t('个月')}`} sub={t('净结余为正')} tone="income" />
-        <MetricCard label={t('赤字月')} value={`${b.deficitMonths} ${t('个月')}`} sub={t('净结余为负')} tone="expense" />
-        <MetricCard label={t('最大盈余月')} value={b.bestMonth?.key || '-'} sub={b.bestMonth ? `¥${formatAmount(b.bestMonth.net)}` : ''} tone="income" />
-        <MetricCard label={t('最大赤字月')} value={b.worstMonth?.key || '-'} sub={b.worstMonth ? `-¥${formatAmount(Math.abs(b.worstMonth.net))}` : ''} tone="expense" />
+        <MetricCard label={`${t('盈余')}${periodNoun}`} value={`${b.surplusMonths} ${unit}`} sub={t('净结余为正')} tone="income" />
+        <MetricCard label={`${t('赤字')}${periodNoun}`} value={`${b.deficitMonths} ${unit}`} sub={t('净结余为负')} tone="expense" />
+        <MetricCard label={`${t('最大盈余')}${periodNoun}`} value={b.bestMonth?.key || '-'} sub={b.bestMonth ? `¥${formatAmount(b.bestMonth.net)}` : ''} tone="income" />
+        <MetricCard label={`${t('最大赤字')}${periodNoun}`} value={b.worstMonth?.key || '-'} sub={b.worstMonth ? `-¥${formatAmount(Math.abs(b.worstMonth.net))}` : ''} tone="expense" />
       </div>
 
-      {/* 年度收支 + 年度明细表 */}
-      <div className="card mb-6">
-        <div className="flex items-center gap-2 mb-3">
-          <CalendarDays size={16} className="text-accent" />
-          <div className="font-semibold">{t('年度收支结余')}</div>
+      {/* 年度收支只在「全部年份」出现；单一年份的节奏已由顶部概览和趋势图承担 */}
+      {isAllYears && (
+        <div className="card mb-6">
+          <div className="flex items-center gap-2 mb-3">
+            <CalendarDays size={16} className="text-accent" />
+            <div className="font-semibold">{t('年度收支结余')}</div>
+          </div>
+          {b.years.length ? (
+            <>
+              <ReactEChartsCore option={yearOption} style={{ height: 250 }} echarts={echarts} />
+              <div className="table-scroll max-h-[220px] overflow-auto mt-2">
+                <table>
+                  <thead><tr>
+                    <th>{t('年份')}</th><th className="text-right">{t('收入')}</th><th className="text-right">{t('支出')}</th>
+                    <th className="text-right">{t('净结余')}</th><th className="text-right">{t('结余率')}</th>
+                  </tr></thead>
+                  <tbody>
+                    {b.years.map(y => (
+                      <tr key={y.key}>
+                        <td>{y.key}</td>
+                        <td className="text-right font-mono text-accent">{formatAmount(y.income)}</td>
+                        <td className="text-right font-mono text-accent2">{formatAmount(y.expense)}</td>
+                        <td className={`text-right font-mono ${y.net >= 0 ? 'text-accent' : 'text-accent2'}`}>{y.net >= 0 ? '+' : '-'}{formatAmount(Math.abs(y.net))}</td>
+                        <td className="text-right text-muted">{y.income ? (y.net / y.income * 100).toFixed(1) : '0'}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : <div className="empty py-16 text-sm text-muted">{t('暂无数据')}</div>}
         </div>
-        {b.years.length ? (
-          <>
-            <ReactEChartsCore option={yearOption} style={{ height: 250 }} echarts={echarts} />
-            <div className="table-scroll max-h-[220px] overflow-auto mt-2">
-              <table>
-                <thead><tr>
-                  <th>{t('年份')}</th><th className="text-right">{t('收入')}</th><th className="text-right">{t('支出')}</th>
-                  <th className="text-right">{t('净结余')}</th><th className="text-right">{t('结余率')}</th>
-                </tr></thead>
-                <tbody>
-                  {b.years.map(y => (
-                    <tr key={y.key}>
-                      <td>{y.key}</td>
-                      <td className="text-right font-mono text-accent">{formatAmount(y.income)}</td>
-                      <td className="text-right font-mono text-accent2">{formatAmount(y.expense)}</td>
-                      <td className={`text-right font-mono ${y.net >= 0 ? 'text-accent' : 'text-accent2'}`}>{y.net >= 0 ? '+' : '-'}{formatAmount(Math.abs(y.net))}</td>
-                      <td className="text-right text-muted">{y.income ? (y.net / y.income * 100).toFixed(1) : '0'}%</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </>
-        ) : <div className="empty py-16 text-sm text-muted">{t('暂无数据')}</div>}
-      </div>
+      )}
 
       {/* 归属人 / 平台：净结余视角 */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">

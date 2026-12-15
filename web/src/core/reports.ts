@@ -6,7 +6,7 @@ import { Decimal } from 'decimal.js'
 import { UNCATEGORIZED } from './constants'
 
 export type ReportKind = 'expense' | 'income'
-export type ReportGrain = 'month' | 'week' | 'year'
+export type ReportGrain = 'day' | 'month' | 'week' | 'year'
 
 export interface ReportItem { key: string; amount: string }
 export interface CategoryTreeItem { key: string; amount: string; children: ReportItem[] }
@@ -35,6 +35,7 @@ export interface Report {
 function bucket(date: string, grain: ReportGrain): string {
   const d = new Date(date.replace(' ', 'T'))
   if (grain === 'year') return String(d.getFullYear())
+  if (grain === 'day') return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
   if (grain === 'week') {
     // ISO week —— 简化用 MM-DD
     return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`

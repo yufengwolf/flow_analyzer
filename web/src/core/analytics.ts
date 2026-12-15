@@ -49,14 +49,15 @@ export interface IncomeAnalytics {
 }
 
 export interface BalanceAnalytics {
+  grain: PeriodGrain          // 当前 period 的粒度，由报表顶层范围决定
   income: number
   expense: number
   net: number
   rate: number                // 结余率 = 净结余 / 总收入
   incomeCount: number
   expenseCount: number
-  periods: FlowPoint[]        // 按月，补齐空档
-  years: FlowPoint[]
+  periods: FlowPoint[]        // 按 grain 聚合；按月时补齐空档
+  years: FlowPoint[]          // 始终按年，供年度对比使用
   surplusMonths: number
   deficitMonths: number
   bestMonth: FlowPoint | null
@@ -240,9 +241,9 @@ function fillMonthGaps(map: Map<string, FlowPoint>): FlowPoint[] {
   return flowList(filled)
 }
 
-export function buildBalanceAnalytics(rows: LedgerEntry[], owner = ''): BalanceAnalytics {
+export function buildBalanceAnalytics(rows: LedgerEntry[], owner = '', grain: PeriodGrain = 'month'): BalanceAnalytics {
   const scoped = inScope(rows, owner).filter(r => isIncome(r) || isExpenseSide(r))
-  const byMonth = new Map<string, FlowPoint>()
+  const byPeriod = new Map<string, FlowPoint>()
   const byYear = new Map<string, FlowPoint>()
   const byOwner = new Map<string, FlowPoint>()
   const bySource = new Map<string, FlowPoint>()
@@ -253,20 +254,21 @@ export function buildBalanceAnalytics(rows: LedgerEntry[], owner = ''): BalanceA
     const amt = valueOf(r)
     const inc = isIncome(r)
     if (inc) { income += amt; incomeCount++ } else { expense += amt; expenseCount++ }
-    bumpFlow(byMonth, r.occurred_at.slice(0, 7), amt, inc)
+    bumpFlow(byPeriod, keyOf(r.occurred_at, grain), amt, inc)
     bumpFlow(byYear, r.occurred_at.slice(0, 4), amt, inc)
     bumpFlow(byOwner, r.owner || '(未归属)', amt, inc)
     bumpFlow(bySource, (r.source || '').trim() || '(未填写)', amt, inc)
     bumpFlow(byCounterparty, nameOf(r), amt, inc)
   }
 
-  const periods = fillMonthGaps(byMonth)
+  const periods = grain === 'month' ? fillMonthGaps(byPeriod) : flowList(byPeriod)
   const years = flowList(byYear)
   const surplus = periods.filter(p => p.net > 0)
   const deficit = periods.filter(p => p.net < 0)
   const net = income - expense
 
   return {
+    grain,
     income: round2(income),
     expense: round2(expense),
     net: round2(net),

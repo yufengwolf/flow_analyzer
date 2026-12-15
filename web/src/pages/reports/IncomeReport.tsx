@@ -12,12 +12,12 @@ import {
 } from './ui'
 
 export default function IncomeReport({
-  rows, owner, grain, onGrainChange,
+  rows, owner, grain, isAllYears,
 }: {
   rows: LedgerEntry[]
   owner: string
   grain: PeriodGrain
-  onGrainChange: (g: PeriodGrain) => void
+  isAllYears: boolean
 }) {
   const { t } = useI18n()
   const a: IncomeAnalytics = useMemo(
@@ -92,20 +92,10 @@ export default function IncomeReport({
 
       {/* 到账节奏：日 / 月 / 年 */}
       <div className="card mb-6">
-        <div className="flex items-center justify-between flex-wrap gap-3 mb-3">
-          <div className="flex items-center gap-2">
-            <TrendingUp size={16} className="text-accent" />
-            <div className="font-semibold">{t('到账节奏')}</div>
-            <span className="text-xs text-muted">{grain === 'day' ? t('每天收入多少') : grain === 'year' ? t('每年收入多少') : t('每月收入多少')}</span>
-          </div>
-          <div className="flex rounded-md border border-rule overflow-hidden">
-            {([['day', t('按日')], ['month', t('按月')], ['year', t('按年')]] as [PeriodGrain, string][]).map(([g, label]) => (
-              <button key={g}
-                className={`px-3 py-1 text-xs ${grain === g ? 'bg-accent text-bg font-semibold' : 'bg-bg3 text-muted'}`}
-                onClick={() => onGrainChange(g)}
-              >{label}</button>
-            ))}
-          </div>
+        <div className="flex items-center gap-2 mb-3">
+          <TrendingUp size={16} className="text-accent" />
+          <div className="font-semibold">{t('到账节奏')}</div>
+          <span className="text-xs text-muted">{grain === 'day' ? t('每天收入多少') : grain === 'year' ? t('每年收入多少') : t('每月收入多少')}</span>
         </div>
         {a.periods.length ? (
           <ReactEChartsCore option={trendOption} style={{ height: 260 }} echarts={echarts} />
@@ -133,34 +123,36 @@ export default function IncomeReport({
         </div>
       </div>
 
-      {/* 年度汇总 + 分类来源 */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-        <div className="card">
-          <div className="flex items-center gap-2 mb-3">
-            <CalendarDays size={16} className="text-accent" />
-            <div className="font-semibold">{t('年度收入汇总')}</div>
+      {/* 年度汇总只在「全部年份」出现；单一年份的月度/日度已由顶部概览卡片承担 */}
+      <div className={`grid grid-cols-1 ${isAllYears ? 'lg:grid-cols-2' : ''} gap-6 mb-6`}>
+        {isAllYears && (
+          <div className="card">
+            <div className="flex items-center gap-2 mb-3">
+              <CalendarDays size={16} className="text-accent" />
+              <div className="font-semibold">{t('年度收入汇总')}</div>
+            </div>
+            {a.yearly.length ? (
+              <>
+                <ReactEChartsCore option={yearlyOption} style={{ height: 200 }} echarts={echarts} />
+                <div className="table-scroll max-h-[150px] overflow-auto mt-2">
+                  <table>
+                    <thead><tr><th>{t('年份')}</th><th className="text-right">{t('年收入')}</th><th className="text-right">{t('月均')}</th><th className="text-right">{t('笔数')}</th></tr></thead>
+                    <tbody>
+                      {a.yearly.map(p => (
+                        <tr key={p.key}>
+                          <td>{p.key}</td>
+                          <td className="text-right font-mono text-accent">{formatAmount(p.amount)}</td>
+                          <td className="text-right font-mono">{formatAmount(p.amount / 12)}</td>
+                          <td className="text-right text-muted">{p.count}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : <div className="empty py-16 text-sm text-muted">{t('暂无数据')}</div>}
           </div>
-          {a.yearly.length ? (
-            <>
-              <ReactEChartsCore option={yearlyOption} style={{ height: 200 }} echarts={echarts} />
-              <div className="table-scroll max-h-[150px] overflow-auto mt-2">
-                <table>
-                  <thead><tr><th>{t('年份')}</th><th className="text-right">{t('年收入')}</th><th className="text-right">{t('月均')}</th><th className="text-right">{t('笔数')}</th></tr></thead>
-                  <tbody>
-                    {a.yearly.map(p => (
-                      <tr key={p.key}>
-                        <td>{p.key}</td>
-                        <td className="text-right font-mono text-accent">{formatAmount(p.amount)}</td>
-                        <td className="text-right font-mono">{formatAmount(p.amount / 12)}</td>
-                        <td className="text-right text-muted">{p.count}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          ) : <div className="empty py-16 text-sm text-muted">{t('暂无数据')}</div>}
-        </div>
+        )}
 
         <div className="card">
           <div className="flex items-center gap-2 mb-3">
