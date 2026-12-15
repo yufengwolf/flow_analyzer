@@ -7,6 +7,7 @@ import {
   shouldIgnore,
   type ParsedRow,
 } from './spec'
+import { parseFundingFromAccount } from '../funding'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
 
@@ -123,7 +124,7 @@ function toParsedRow(raw: RawRow, meta: PdfMeta): ParsedRow | null {
       ? 'ignore'
       : direction
 
-  const rawJson: Record<string, string> = {
+  const rawJson: Record<string, unknown> = {
     '交易日期': raw.date || '',
     '交易时间': raw.time || '',
     '交易摘要': status,
@@ -137,6 +138,9 @@ function toParsedRow(raw: RawRow, meta: PdfMeta): ParsedRow | null {
     '账户': meta.account,
     '电子流水号': meta.statementNo,
   }
+  // 农行账户号 → 资金来源标记（尾号 8273），与微信/支付宝账单的支付方式接头
+  const funding = parseFundingFromAccount(meta.account, ABC_SOURCE)
+  if (funding) rawJson.__funding_source = funding
 
   const fp = computeFingerprint({
     source: ABC_SOURCE,
@@ -161,6 +165,7 @@ function toParsedRow(raw: RawRow, meta: PdfMeta): ParsedRow | null {
     payment_method: raw.channel || '',
     status,
     order_id: raw.log || '',
+    funding_source: funding,
     raw_json: rawJson,
     fingerprint: () => fp,
   }

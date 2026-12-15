@@ -330,6 +330,7 @@ export async function reclassifyAll(): Promise<ReclassifyResult> {
       payment_method: entry.payment_method || '',
       status: entry.status || '',
       order_id: entry.order_id || '',
+      funding_source: (raw.__funding_source as import('./funding').FundingSource) ?? null,
       raw_json: raw as Record<string, unknown>,
       fingerprint: () => entry.fingerprint,
     }

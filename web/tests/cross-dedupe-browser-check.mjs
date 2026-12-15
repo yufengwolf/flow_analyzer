@@ -47,6 +47,23 @@ rows = [
  # 银行柜台消费（摘要非平台），不应被动
  (7,'2026-02-25 11:00:00',10.00,'expense','abc','测试商户','出行',''),
 ]
+# 卡尾号双向接头用例
+funding_rows = [
+ # id, time, amount, direction, source, counterparty, category, funding(bank:tail) 或 None
+ (8,'2026-09-01 10:00:00',30.00,'expense','abc','卡尾测试','日常购物',{'bank':'abc','bankLabel':'农业银行','tail':'8273'}),
+ (9,'2026-09-01 10:00:05',30.00,'expense','wechat','卡尾测试','日常购物',{'bank':'abc','bankLabel':'农业银行','tail':'8273'}),
+ # 尾号不同 → 不去重
+ (10,'2026-09-02 10:00:00',40.00,'expense','abc','异尾测试','日常购物',{'bank':'abc','bankLabel':'农业银行','tail':'1111'}),
+ (11,'2026-09-02 10:00:03',40.00,'expense','alipay','异尾测试','日常购物',{'bank':'icbc','bankLabel':'工商银行','tail':'2222'}),
+ # 平台侧虚拟账户（零钱）无尾号 + 银行无摘要关键词 → 不去重
+ (12,'2026-09-03 10:00:00',50.00,'expense','abc','零钱测试','日常购物',{'bank':'abc','bankLabel':'农业银行','tail':'8273'}),
+ (13,'2026-09-03 10:00:02',50.00,'expense','wechat','零钱测试','日常购物',None),
+]
+for (i,t,a,d,src,cp,cat,funding) in funding_rows:
+ raw={'交易摘要':''}
+ if funding: raw['__funding_source']=funding
+ c.execute('INSERT INTO ledger_entries (id,occurred_at,amount,direction,source,counterparty,category,fingerprint,raw_json) VALUES (?,?,?,?,?,?,?,?,?)',
+   (i,t,a,d,src,cp,cat,'fp'+str(i),json.dumps(raw,ensure_ascii=False)))
 for (i,t,a,d,src,cp,cat,summary) in rows:
  raw = json.dumps({'交易摘要': summary} if summary else {}, ensure_ascii=False)
  c.execute('INSERT INTO ledger_entries (id,occurred_at,amount,direction,source,counterparty,category,fingerprint,raw_json) VALUES (?,?,?,?,?,?,?,?,?)',
@@ -143,15 +160,38 @@ try {
   await navigate('/report')
   assert.ok(await waitFor('document.body.innerText.includes("总支出")'), '报表未加载')
 
-  // 用报表总支出验证：命中去重的 2 笔被剔除，剩 5.51 + 12.80 + 21.30(超窗未去重) + 21.30 + 10.00 = 70.91
+  // 报表总支出：原 7 笔中 id1/id3 两笔去重后 70.91；卡尾号用例仅 id8 银行 30 被去重（id9 平台 30 保留），
+  // 异尾号 id10/11、零钱无尾号 id12/13 都不去重 → 70.91 + 30+40+40+50+50 = 280.91
   const reportText = await evaluate('document.body.innerText')
-  assert.ok(reportText.includes('¥70.91'), `命中去重后总支出应为 70.91: ${reportText.slice(0, 400)}`)
+  assert.ok(reportText.includes('¥280.91'), `命中去重后总支出应为 280.91: ${reportText.slice(0, 400)}`)
 
   // 幂等：再次进应用不应二次改动（总支出不变）
   await navigate('/ledger')
   await navigate('/report')
   const again = await evaluate('document.body.innerText')
-  assert.ok(again.includes('¥70.91'), `幂等复跑后总支出应仍为 70.91: ${again.slice(0, 400)}`)
+  assert.ok(again.includes('¥280.91'), `幂等复跑后总支出应仍为 280.91: ${again.slice(0, 400)}`)
+
+  // 卡尾号负向用例：直接从库读取方向，验证命中/异尾号/零钱三态
+  const dirDbB64 = await evaluate(`(async () => {
+    const db = await new Promise((res) => { const r = indexedDB.open('flow-analyzer',1); r.onsuccess=()=>res(r.result); });
+    const bytes = await new Promise((res) => { const r = db.transaction('sqlite-file','readonly').objectStore('sqlite-file').get('main'); r.onsuccess=()=>res(new Uint8Array(r.result)); });
+    db.close(); let s=''; for(const b of bytes) s+=String.fromCharCode(b); return btoa(s);
+  })()`)
+  const dirDb = path.join(TMP, 'dircheck.db')
+  fs.writeFileSync(dirDb, Buffer.from(dirDbB64, 'base64'))
+  const dirPy = `import sqlite3,sys,json
+c=sqlite3.connect(sys.argv[1])
+r=c.execute("select id,direction,raw_json from ledger_entries where id in (8,9,10,11,12,13) order by id").fetchall()
+print(json.dumps([[i,d,bool(json.loads(j or '{}').get('__cross_dedup',{}).get('applied'))] for i,d,j in r]))`
+  const dirRes = spawnSync('C:/Users/99432/.venv/Scripts/python.exe', ['-c', dirPy, dirDb], { encoding: 'utf8' })
+  assert.equal(dirRes.status, 0, dirRes.stderr)
+  const dirs = JSON.parse(dirRes.stdout)
+  // id8 银行 8273 vs id9 微信 8273 → 银行去重；id10/11 尾号不同、id12/13 平台无尾号 → 都不去重
+  assert.deepEqual(dirs, [
+    [8, 'ignore', true], [9, 'expense', false],
+    [10, 'expense', false], [11, 'expense', false],
+    [12, 'expense', false], [13, 'expense', false],
+  ], `卡尾号去重三态不符: ${JSON.stringify(dirs)}`)
 
   // 流水页：同对方聚合的平台列应显示全部平台（农业银行 / 支付宝 / 微信）
   await navigate('/ledger')
@@ -186,13 +226,13 @@ try {
   assert.ok(await waitFor(`document.querySelector('[data-entry-id="1"]')?.textContent.includes('手动') || document.querySelector('[data-entry-id="1"]')?.textContent.includes('支出')`), '撤销后银行行未恢复')
   await navigate('/report')
   const afterUndo = await evaluate('document.body.innerText')
-  // 撤销后 reclaim 5.51：70.91 + 5.51 = 76.42
-  assert.ok(afterUndo.includes('¥76.42'), `撤销去重后总支出应为 76.42: ${afterUndo.slice(0, 400)}`)
+  // 撤销后 reclaim 5.51：280.91 + 5.51 = 286.42
+  assert.ok(afterUndo.includes('¥286.42'), `撤销去重后总支出应为 286.42: ${afterUndo.slice(0, 400)}`)
   // 再次进入不应把已撤销的行重新去重（restored 标记）
   await navigate('/ledger')
   await navigate('/report')
   const afterUndo2 = await evaluate('document.body.innerText')
-  assert.ok(afterUndo2.includes('¥76.42'), `撤销后复跑不应再次去重，应仍为 76.42: ${afterUndo2.slice(0, 400)}`)
+  assert.ok(afterUndo2.includes('¥286.42'), `撤销后复跑不应再次去重，应仍为 286.42: ${afterUndo2.slice(0, 400)}`)
 
   // 处理记录：有「跨平台重复去重」留痕
   await navigate('/audit')

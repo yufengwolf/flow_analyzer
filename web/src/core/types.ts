@@ -58,6 +58,7 @@ export interface ParsedRow {
   payment_method: string
   status: string
   order_id: string
+  funding_source?: unknown
   raw_json: string
   fingerprint(): string
 }

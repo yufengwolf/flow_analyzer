@@ -4,6 +4,7 @@
 // 统一 Parser 接口
 
 import crypto from 'crypto-js'
+import { parseFundingFromPayment, type FundingSource } from '../funding'
 
 export interface ParsedRow {
   occurred_at: string
@@ -18,6 +19,7 @@ export interface ParsedRow {
   payment_method: string
   status: string
   order_id: string
+  funding_source: FundingSource | null
   raw_json: Record<string, unknown>
   fingerprint(): string
 }
@@ -269,6 +271,8 @@ export function parseRows(spec: PlatformSpec, columns: string[], rows: string[][
 
     const source = spec.key
     const amountAbs = refundAdj
+    const paymentMethod = getField(mapped, spec.fields.paymentMethod)
+    const funding = parseFundingFromPayment(paymentMethod)
 
     const fp = computeFingerprint({
       source,
@@ -280,6 +284,8 @@ export function parseRows(spec: PlatformSpec, columns: string[], rows: string[][
       raw_json: mapped,
     })
 
+    // __funding_source 以 __ 开头，canonicalRaw 会过滤，故不影响指纹；仅供去重接头/展示
+    const rawForDb: Record<string, unknown> = funding ? { ...mapped, __funding_source: funding } : mapped
     out.push({
       occurred_at: occurredAt,
       amount: amountAbs,
@@ -290,10 +296,11 @@ export function parseRows(spec: PlatformSpec, columns: string[], rows: string[][
       raw_category: rawCategory,
       category: '',
       subcategory: '',
-      payment_method: getField(mapped, spec.fields.paymentMethod),
+      payment_method: paymentMethod,
       status,
       order_id: orderId,
-      raw_json: mapped,
+      funding_source: funding,
+      raw_json: rawForDb,
       fingerprint: () => fp,
     })
   }
