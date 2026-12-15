@@ -70,8 +70,18 @@ export function readTable(filename: string, payload: ArrayBuffer): TableData | n
     if (s > bestScore) { bestScore = s; bestIdx = i }
   }
   if (bestIdx < 0 || bestScore < 4) return null
+  // 抬头账户身份：同一交易在不同账号下必须视为不同流水。
+  // 只读表头之前的说明行，避免误把交易列内容当账号。
+  const preamble = table.slice(0, bestIdx).flat().filter(Boolean).join('\n')
+  const pick = (re: RegExp) => normalize(preamble.match(re)?.[1] || '')
+  const holder = pick(/(?:姓名|户名)[：:]\s*([^\n]+)/i)
+    || pick(/微信昵称[：:]\s*([^\n]+)/i)
+  const account = pick(/(?:支付宝账户|微信账号|微信号|账号|账户)[：:]\s*([^\n]+)/i)
+  const scope = holder || account ? `${holder}|${account}` : ''
+
   return {
     columns: table[bestIdx].map(normalize),
     rows: table.slice(bestIdx + 1).map(row => row.map(normalize)).filter(r => r.some(Boolean)),
+    meta: { holder, account, scope },
   }
 }

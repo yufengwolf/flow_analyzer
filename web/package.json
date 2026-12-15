@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "node tests/p0.test.mjs && node tests/report-views.test.mjs && node tests/audit.test.mjs",
+    "test": "node tests/p0.test.mjs && node tests/account-scope.test.mjs && node tests/report-views.test.mjs && node tests/audit.test.mjs",
     "check:import-owner-prompt": "node tests/import-owner-prompt-browser-check.mjs",
     "check:ledger-views": "node tests/ledger-views-browser-check.mjs",
     "check:mobile-layout": "node tests/mobile-layout-check.mjs",

@@ -152,7 +152,7 @@ try {
   assert.equal(third.paired, 0, '第三次执行不应重复扣减')
   assert.equal(third.retried, 0, '已配对的退款不再重试')
 
-  console.log('P0 regression tests passed: fingerprint v2 + standalone refund retry')
+  console.log('P0 regression tests passed: fingerprint v3 + standalone refund retry')
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }

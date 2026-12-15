@@ -44,7 +44,16 @@ async function saveToIndexedDB(data: Uint8Array): Promise<void> {
 }
 
 // ===== 指纹升级：直接覆盖，不做兼容双写 =====
-const FINGERPRINT_ALG = 'fingerprint-v2'
+const FINGERPRINT_ALG = 'fingerprint-v3'
+
+/** 旧行没有 __account_scope：银行行从原始字段还原，表格行保持空（行为不变） */
+function legacyAccountScope(raw: Record<string, unknown>, source: string): string {
+  if (adapterOf(source)?.family !== 'bank') return ''
+  const s = (v: unknown) => String(v ?? '').trim()
+  const holder = s(raw['户名'])
+  const account = s(raw['卡号']) || s(raw['账户']) || s(raw['账号'])
+  return holder || account ? `${holder}|${account}` : ''
+}
 
 function reindexFingerprints(flow: FlowDB): void {
   const meta = flow.exec("SELECT value FROM app_meta WHERE key = 'fingerprint_alg'") as { value: string }[]
@@ -69,6 +78,7 @@ function reindexFingerprints(flow: FlowDB): void {
         amount: Number(r.amount) || 0,
         counterparty: r.counterparty || '',
         description: r.description || '',
+        scope: String(raw.__account_scope ?? legacyAccountScope(raw, r.source || '')),
         raw_json: raw,
       }, adapterOf(r.source)?.fingerprintMode ?? 'auto')
       // 极端情况下同订单同内容重复行：用 id 后缀避免违反 UNIQUE，不追溯旧算法

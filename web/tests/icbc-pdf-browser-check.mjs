@@ -34,6 +34,7 @@ const seedDB = fs.readFileSync(dbFile).toString('base64')
 // 两页使用完全相同的 axis（77/95），旧实现若跨页抓行会拼出错误金额。
 const pdfFile = path.join(TMP, 'icbc-statement.pdf')
 const badPdfFile = path.join(TMP, 'icbc-bad-balance.pdf')
+const otherPdfFile = path.join(TMP, 'icbc-other-account.pdf')
 const genPy = `
 import pymupdf, sys
 HEADERS = [
@@ -44,7 +45,7 @@ HEADERS = [
 COLS = [('account',138.81),('type',220.38),('seq',251.17),('currency',281.96),('note',317.44),
  ('summary',335.98),('region',383.09),('amount',441.54),('balance',522.40),
  ('party',584.55),('party_account',657.07),('channel',723.46)]
-def build(path, bad=False):
+def build(path, bad=False, who='测试用户', card='6212261202040145600'):
     doc = pymupdf.open()
     def make_page(rows):
         page = doc.new_page(width=595, height=842)
@@ -53,8 +54,8 @@ def build(path, bad=False):
         def put(axis, t5, s, size=7):
             page.insert_text((axis, 842 - t5), s, fontname='hei', fontsize=size, rotate=90)
         put(24, 269, '中国工商银行借记账户历史明细（电子版）', 16)
-        put(44, 86.2, '卡号 6212261202040145600', 12)
-        put(44, 247.86, '户名：测试用户', 12)
+        put(44, 86.2, '卡号 ' + card, 12)
+        put(44, 247.86, '户名：' + who, 12)
         put(44, 436.47, '起止日期：2025-01-01 — 2025-12-31', 12)
         for t5, h in HEADERS: put(63, t5, h)
         for i, r in enumerate(rows):
@@ -75,10 +76,12 @@ def build(path, bad=False):
     doc.save(path)
 build(sys.argv[1])
 build(sys.argv[2], True)
+build(sys.argv[3], False, '另一用户', '6222031211009751249')
 `
-assert.equal(spawnSync(PY, ['-c', genPy, pdfFile, badPdfFile], { encoding: 'utf8' }).status, 0)
+assert.equal(spawnSync(PY, ['-c', genPy, pdfFile, badPdfFile, otherPdfFile], { encoding: 'utf8' }).status, 0)
 const pdfB64 = fs.readFileSync(pdfFile).toString('base64')
 const badPdfB64 = fs.readFileSync(badPdfFile).toString('base64')
+const otherPdfB64 = fs.readFileSync(otherPdfFile).toString('base64')
 
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname)
@@ -229,8 +232,30 @@ print(json.dumps(rows,ensure_ascii=False))`
   assert.equal(bySeq['00004'][2], 'income')
   assert.ok(bySeq['00004'][0].includes('2025-01-04'), '日期解析错误')
 
-  // 余额不连续必须告警，且不静默丢数据
+  // 同版式、同交易但不同户名/卡号：必须当作两笔，不能互相去重覆盖
   assert.ok(await clickText('继续导入'), '关闭导入结果弹窗失败')
+  assert.ok(await upload(otherPdfB64, '工行另一账户.pdf'), '另一账户 PDF 上传失败')
+  assert.ok(await waitFor('document.body.innerText.includes("✓ 工商银行")'), '另一账户 PDF 未识别')
+  assert.ok(await clickText('确认导入'), '另一账户确认导入失败')
+  if (await waitFor('!!document.querySelector(\'[data-testid="owner-prompt"]\')')) {
+    assert.ok(await clickText('不设置归属人，仍要导入'), '另一账户跳过归属人失败')
+  }
+  assert.ok(await waitFor('document.body.innerText.includes("导入完成")'), '另一账户导入未完成')
+  const result2 = (await evaluate('document.body.innerText')).match(/导入完成[^\n]*/)?.[0] || ''
+  assert.ok(result2.includes('新增 4 条') && result2.includes('重复跳过 0 条'), `另一账户被覆盖: ${result2}`)
+  const b64b = await getDB()
+  const checkDb2 = path.join(TMP, 'check-other.db')
+  fs.writeFileSync(checkDb2, Buffer.from(b64b, 'base64'))
+  const query2 = `import sqlite3,sys,json
+c=sqlite3.connect(sys.argv[1])
+print(json.dumps(c.execute("select json_extract(raw_json,'$.户名'),count(*) from ledger_entries group by 1 order by 1").fetchall(),ensure_ascii=False))`
+  const r2 = spawnSync(PY, ['-c', query2, checkDb2], { encoding: 'utf8' })
+  assert.equal(r2.status, 0, r2.stderr)
+  const holders = JSON.parse(r2.stdout)
+  assert.deepEqual(holders, [['另一用户', 4], ['测试用户', 4]], '两账户数据未共存')
+
+  // 余额不连续必须告警，且不静默丢数据
+  assert.ok(await clickText('继续导入'), '关闭第二份导入结果弹窗失败')
   assert.ok(await upload(badPdfB64, '工行余额异常.pdf'), '异常余额 PDF 上传失败')
   assert.ok(await waitFor('document.body.innerText.includes("余额校验 2 行异常")'), '余额不连续未告警')
   assert.ok(await openFileRow('工行余额异常.pdf'), '未找到异常 PDF 文件行')

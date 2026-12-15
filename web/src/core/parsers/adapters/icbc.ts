@@ -132,6 +132,8 @@ function toParsedRow(raw: RawRow, meta: PdfMeta): ParsedRow | null {
   }
   const funding = parseFundingFromAccount(meta.account, 'icbc')
   if (funding) rawJson.__funding_source = funding
+  const scope = `${meta.holder}|${meta.account}`
+  rawJson.__account_scope = scope
 
   const fp = computeFingerprint({
     source: 'icbc',
@@ -140,6 +142,7 @@ function toParsedRow(raw: RawRow, meta: PdfMeta): ParsedRow | null {
     amount,
     counterparty,
     description,
+    scope,
     raw_json: rawJson,
   }, 'row')
 

@@ -45,6 +45,12 @@ export interface BalanceCheck {
 export interface TableData {
   columns: string[]
   rows: string[][]
+  /** 文件抬头里的账户身份，用于跨账号指纹隔离 */
+  meta?: {
+    holder?: string
+    account?: string
+    scope?: string
+  }
 }
 
 /** 一次detect只创建一个 context，表格/PDF 原始内容按需读一次并缓存 */

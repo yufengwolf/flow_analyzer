@@ -59,6 +59,7 @@ export function parseTableRows(spec: TableSpec, table: TableData): ParsedRow[] {
     const counterparty = getField(mapped, spec.fields.counterparty)
     const paymentMethod = getField(mapped, spec.fields.paymentMethod)
     const funding = parseFundingFromPayment(paymentMethod)
+    const scope = normalize(table.meta?.scope || '')
     const fp = computeFingerprint({
       source: spec.key,
       order_id: orderId,
@@ -66,9 +67,10 @@ export function parseTableRows(spec: TableSpec, table: TableData): ParsedRow[] {
       amount,
       counterparty,
       description,
+      scope,
       raw_json: mapped,
     }, spec.fingerprintMode)
-    const rawForDb = funding ? { ...mapped, __funding_source: funding } : mapped
+    const rawForDb = { ...mapped, __account_scope: scope, ...(funding ? { __funding_source: funding } : {}) }
     out.push({
       occurred_at: occurredAt,
       amount,
