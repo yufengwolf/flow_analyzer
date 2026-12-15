@@ -20,14 +20,8 @@
 import { getDB, type FlowDB } from './storage'
 import { logChange } from './audit'
 import { fundingKey, type FundingSource } from './funding'
+import { isBankSource, isPlatformSource, PLATFORM_TEXT_HINTS, sourceLabel } from './parsers/registry'
 import type { LedgerEntry } from './types'
-
-// 摘要/对手/附文关键词 → 平台侧 source（含财付通=微信）。兼容中文历史 source。
-const PLATFORM_BY_TEXT: { re: RegExp; sources: string[]; label: string }[] = [
-  { re: /支付宝/, sources: ['alipay', '支付宝'], label: '支付宝' },
-  { re: /微信|财付通/, sources: ['wechat', '微信'], label: '微信' },
-  { re: /抖音/, sources: ['douyin', '抖音'], label: '抖音' },
-]
 
 /** 时间差阈值：真实样本最大 15 秒，留足余量但避免误伤同金额的其他交易 */
 export const DEDUPE_WINDOW_SECONDS = 90
@@ -85,17 +79,6 @@ function epoch(s: string): number {
   return Number.isFinite(t) ? t : NaN
 }
 
-function isBankSource(s: string): boolean {
-  const v = String(s || '').toLowerCase()
-  return v === 'abc' || v === '农业银行' || v === 'abc银行'
-    || v === 'icbc' || v === '工商银行' || v === 'icbc银行'
-}
-
-function isPlatformSource(s: string): boolean {
-  const v = String(s || '').toLowerCase()
-  return ['alipay', '支付宝', 'wechat', '微信', 'douyin', '抖音', 'jd', '京东'].includes(v)
-}
-
 /** 银行行里参与文本兜底的字段：摘要 + 对手 + 附言 + 描述 */
 function bankText(e: LedgerEntry, raw: Record<string, unknown>): string {
   return [raw['交易摘要'], raw['对手信息'], raw['交易附言'], e.counterparty, e.description, e.raw_category, e.status]
@@ -103,7 +86,7 @@ function bankText(e: LedgerEntry, raw: Record<string, unknown>): string {
 }
 
 function platformOfText(text: string): { sources: string[]; label: string } | null {
-  for (const p of PLATFORM_BY_TEXT) if (p.re.test(text)) return { sources: p.sources, label: p.label }
+  for (const p of PLATFORM_TEXT_HINTS) if (p.re.test(text)) return { sources: p.sources, label: p.label }
   return null
 }
 
@@ -209,12 +192,7 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
 }
 
 function platformLabel(source: string): string {
-  const v = String(source || '').toLowerCase()
-  if (v === 'alipay' || v === '支付宝') return '支付宝'
-  if (v === 'wechat' || v === '微信') return '微信'
-  if (v === 'douyin' || v === '抖音') return '抖音'
-  if (v === 'jd' || v === '京东') return '京东'
-  return '平台'
+  return sourceLabel(source, '平台')
 }
 
 /** 撤销一笔跨平台去重 */

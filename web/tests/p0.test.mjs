@@ -42,20 +42,32 @@ export function getDB() {
 
 try {
   // ===== P0-1：指纹 =====
-  const specOut = path.join(tmp, 'spec.cjs')
+  const tableOut = path.join(tmp, 'table.cjs')
+  const fpOut = path.join(tmp, 'fingerprint.cjs')
   await build({
-    entryPoints: [path.join(root, 'src/core/parsers/spec.ts')],
-    outfile: specOut,
+    entryPoints: [path.join(root, 'src/core/parsers/shared/table.ts')],
+    outfile: tableOut,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20',
+    logLevel: 'silent',
+    external: ['pdfjs-dist', 'xlsx'],
+  })
+  await build({
+    entryPoints: [path.join(root, 'src/core/parsers/shared/fingerprint.ts')],
+    outfile: fpOut,
     bundle: true,
     platform: 'node',
     format: 'cjs',
     target: 'node20',
     logLevel: 'silent',
   })
-  const { parseRows, computeFingerprint } = require(specOut)
+  const { parseTableRows } = require(tableOut)
+  const { computeFingerprint } = require(fpOut)
 
   const jdSpec = {
-    key: 'jd', label: '京东', required: [],
+    key: 'jd', label: '京东', required: [], fingerprintMode: 'row',
     fields: {
       occurred: ['交易时间'], counterparty: ['商户名称'], description: ['交易说明'],
       amount: ['金额'], rawCategory: ['交易分类'], paymentMethod: ['收/付款方式'],
@@ -67,11 +79,11 @@ try {
     ['2026-01-01 10:00:00', '京东超市', '纸巾', '25.00', '白条', '交易成功', '支出', '日用', 'JD001'],
     ['2026-01-01 10:00:00', '京东超市', '键盘', '199.00', '白条', '交易成功', '支出', '数码', 'JD001'],
   ]
-  const parsed = parseRows(jdSpec, jdCols, jdRows)
+  const parsed = parseTableRows(jdSpec, { columns: jdCols, rows: jdRows })
   assert.equal(parsed.length, 2, '京东两行都应解析出来')
   assert.notEqual(parsed[0].fingerprint(), parsed[1].fingerprint(), '同订单号不同商品必须不同指纹')
 
-  const again = parseRows(jdSpec, jdCols, [jdRows[0]])
+  const again = parseTableRows(jdSpec, { columns: jdCols, rows: [jdRows[0]] })
   assert.equal(again[0].fingerprint(), parsed[0].fingerprint(), '同一行重导必须得到同一指纹')
 
   const aliBase = {

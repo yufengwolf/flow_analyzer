@@ -8,6 +8,7 @@ import {
 } from '@/core/ledger'
 import { markEntry, markEntries, restoreEntry } from '@/core/audit'
 import { crossDedupeMetaOf, restoreCrossDedup } from '@/core/crossDedupe'
+import { sourceLabel } from '@/core/parsers/registry'
 import type { LedgerEntry } from '@/core/types'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
@@ -22,16 +23,6 @@ function entryDimKey(dim: AggregateDim, e: LedgerEntry): string {
   return String((e as unknown as Record<string, unknown>)[dim] ?? '')
 }
 
-// 平台 source → 中文标签（兼容历史中文 source）
-function sourceLabel(src: string): string {
-  const v = String(src || '').toLowerCase()
-  if (v === 'alipay' || v === '支付宝') return '支付宝'
-  if (v === 'wechat' || v === '微信') return '微信'
-  if (v === 'jd' || v === '京东') return '京东'
-  if (v === 'abc' || v === '农业银行') return '农业银行'
-  if (v === 'icbc' || v === '工商银行') return '工商银行'
-  return src || '-'
-}
 function allSourceLabels(sources: string | undefined): string {
   if (!sources) return '-'
   return sources.split(',').map(s => sourceLabel(s.trim())).filter(Boolean).join(' / ')

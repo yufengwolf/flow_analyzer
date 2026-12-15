@@ -2,7 +2,8 @@
 // sql.js 的 JS + WASM 都放在 public/sql/，运行时动态加载
 
 import { openDB } from 'idb'
-import { computeFingerprint } from './parsers/spec'
+import { computeFingerprint } from './parsers/shared/fingerprint'
+import { adapterOf } from './parsers/registry'
 
 const DB_NAME = 'flow-analyzer'
 const DB_STORE = 'sqlite-file'
@@ -69,7 +70,7 @@ function reindexFingerprints(flow: FlowDB): void {
         counterparty: r.counterparty || '',
         description: r.description || '',
         raw_json: raw,
-      })
+      }, adapterOf(r.source)?.fingerprintMode ?? 'auto')
       // 极端情况下同订单同内容重复行：用 id 后缀避免违反 UNIQUE，不追溯旧算法
       if (seen.has(fp)) fp = `${fp}#${r.id}`
       seen.add(fp)

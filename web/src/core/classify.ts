@@ -3,7 +3,7 @@
 // 分类唯一来源：数据库里的关键词 + seeds/keywords.json（平台原分类已并入关键词）
 
 import type { ParsedRow } from './parsers/detect'
-import { shouldIgnore, isRefundRow } from './parsers/spec'
+import { shouldIgnore, isRefundRow } from './parsers/shared/rules'
 import { loadSeeds } from './taxonomy'
 import { FALLBACK_PRIMARY, RESERVED_SECONDARY, UNCATEGORIZED } from './constants'
 import { getDB } from './storage'
