@@ -227,7 +227,7 @@ export default function ImportPage() {
         transferMsg = ` · 内部转账 ${tr.matched} 笔已配对归一，¥${tr.totalAmount.toFixed(2)} 不再计入收支`
       }
     } catch {
-      transferMsg = ' · 内部转账配对失败（可在设置页重试）'
+      transferMsg = ' · 内部转账配对失败'
     }
 
     // 刷新 owners
