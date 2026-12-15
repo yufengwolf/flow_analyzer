@@ -126,7 +126,7 @@ try {
     let s = ''; for (const b of bytes) s += String.fromCharCode(b); return btoa(s);
   })()`)
   const selectCsv = (counterparty, orderId) => evaluate(`(() => {
-    const csv = '交易时间,交易对方,商品说明,金额,收/支,交易状态,交易分类,交易订单号\\n2026-12-01 10:00:00,${counterparty},测试商品,12.34,支出,交易成功,日常购物,${orderId}\\n';
+    const csv = '交易时间,交易对方,商品说明,金额,收/支,交易状态,交易分类,交易订单号\\n2026-12-01 10:00:00,${counterparty},测试商品,12.34,支出,交易成功,日常购物,${orderId}\\n2026-12-01 10:01:00,${counterparty},零元测试,0.00,支出,交易成功,日常购物,${orderId}-zero\\n';
     const input = [...document.querySelectorAll('input[type=file]')].find(x => x.accept.includes('.csv'));
     if (!input) return false;
     const dt = new DataTransfer();
@@ -138,7 +138,7 @@ try {
   const expectResultModal = async () => {
     assert.ok(await waitFor('!!document.querySelector(\'[data-testid="import-result"]\')'), '导入完成未弹窗')
     const text = await evaluate('document.querySelector(\'[data-testid="import-result"]\').innerText')
-    for (const marker of ['账单已导入', '新增', '查看报表', '继续导入']) {
+    for (const marker of ['账单已导入', '新增', '已移除 1 条 0 元记录', '查看报表', '继续导入']) {
       assert.ok(text.includes(marker), `结果弹窗缺少「${marker}」: ${text}`)
     }
   }

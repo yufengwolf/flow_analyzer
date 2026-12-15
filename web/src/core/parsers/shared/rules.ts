@@ -47,8 +47,13 @@ export function parseDatetime(raw: string): string {
   return /^\d{4}-\d{1,2}-\d{1,2}$/.test(dt) ? `${dt} 00:00:00` : dt
 }
 
+/** 零金额（含全额退款净额化后的 0）直接不入库；半分以内按零处理 */
+export function isZeroAmount(amount: number | string): boolean {
+  return Math.abs(Number(amount) || 0) < 0.005
+}
+
 export function shouldIgnore(status: string, direction: string, amount: number): boolean {
-  if (amount === 0) return true
+  if (isZeroAmount(amount)) return true
   if (direction === 'transfer' || direction === 'unknown') return true
   return /交易关闭|对方已退还|已全额退款|已关闭/.test(status)
 }

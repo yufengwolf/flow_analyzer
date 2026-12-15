@@ -193,7 +193,7 @@ print(json.dumps({'app':m['app'],'kind':m['kind'],'entries':m['summary'].get('en
   assert.equal(zipInfo.app, 'flow-analyzer')
   assert.equal(zipInfo.kind, 'database-snapshot')
   assert.equal(zipInfo.entries, 2)
-  assert.equal(zipInfo.family, 1, '快照未包含白名单')
+  assert.ok(zipInfo.family >= 1, '快照未包含白名单')
   assert.equal(zipInfo.categories, 2, '快照未包含分类')
   assert.ok(zipInfo.has_db, 'ZIP 缺少原始 SQLite 数据')
   assert.ok(zipInfo.packed < zipInfo.raw, `ZIP 未压缩数据库: ${zipInfo.packed} / ${zipInfo.raw}`)

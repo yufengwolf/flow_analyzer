@@ -152,7 +152,20 @@ try {
   assert.equal(third.paired, 0, '第三次执行不应重复扣减')
   assert.equal(third.retried, 0, '已配对的退款不再重试')
 
-  console.log('P0 regression tests passed: fingerprint v3 + standalone refund retry')
+  // 零金额判定：导入和历史清理共用同一口径，半分以内按 0
+  const rulesOut = path.join(tmp, 'rules.cjs')
+  await build({
+    entryPoints: [path.join(root, 'src/core/parsers/shared/rules.ts')],
+    outfile: rulesOut, bundle: true, platform: 'node', format: 'cjs', target: 'node20', logLevel: 'silent',
+  })
+  const { isZeroAmount } = require(rulesOut)
+  assert.equal(isZeroAmount(0), true, '整数 0 应判为零金额')
+  assert.equal(isZeroAmount('0.00'), true, '字符串 0.00 应判为零金额')
+  assert.equal(isZeroAmount(-0.001), true, '半分以内按零处理')
+  assert.equal(isZeroAmount(0.01), false, '真实一分钱不应被过滤')
+  assert.equal(isZeroAmount('12.30'), false, '正常金额不应被过滤')
+
+  console.log('P0 regression tests passed: fingerprint v3 + standalone refund retry + zero-amount filter')
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }

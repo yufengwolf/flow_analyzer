@@ -7,6 +7,7 @@
 import { getDB } from './storage'
 import { loadSeeds } from './taxonomy'
 import { RESERVED_SECONDARY } from './constants'
+import { purgeZeroAmountEntries } from './ledger'
 
 export async function ensureSeeded(): Promise<void> {
   const db = await getDB()
@@ -133,6 +134,9 @@ export async function ensureSeeded(): Promise<void> {
     db.run('INSERT OR IGNORE INTO family_accounts(name) VALUES (?)', [name])
     setMeta(seedKey, 'seeded')
   }
+
+  // 6. 零金额记录默认移除：新库无需处理，老库启动时幂等清理并写处理记录
+  purgeZeroAmountEntries(db)
 
   if (firstRun) setMeta('seeded_at', new Date().toISOString())
 

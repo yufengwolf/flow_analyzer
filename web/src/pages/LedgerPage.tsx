@@ -3,8 +3,8 @@ import { useLocation } from 'react-router-dom'
 import { ChevronDown, ChevronRight, Filter, Trash2, RefreshCw, Ban, Undo2, ArrowLeftRight } from 'lucide-react'
 import { useApp } from '@/store/app'
 import {
-  listGroups, listEntriesByDim, listEntriesPage, listOwners, listCategories, listSources, deleteEntries,
-  getEntry, type GroupItem, type GroupDim, type AggregateDim,
+  listGroups, listEntriesByDim, listEntriesPage, listOwners, listCategories, listSources, listYears, deleteEntries,
+  getEntry, type GroupItem, type GroupDim, type AggregateDim, type ListFilter,
 } from '@/core/ledger'
 import { markEntry, markEntries, restoreEntry } from '@/core/audit'
 import { crossDedupeMetaOf, restoreCrossDedup } from '@/core/crossDedupe'
@@ -84,6 +84,9 @@ export default function LedgerPage() {
   const [category, setCategory] = useState('')
   const [source, setSource] = useState('')
   const [keyword, setKeyword] = useState('')
+  const [year, setYear] = useState('')
+  const [startDate, setStartDate] = useState('')
+  const [endDate, setEndDate] = useState('')
   const [sortBy, setSortBy] = useState<'time' | 'amount'>('time')
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc')
   const [page, setPage] = useState(1)
@@ -91,11 +94,23 @@ export default function LedgerPage() {
   // 动态选项
   const [dynCategories, setDynCategories] = useState<string[]>([])
   const [dynSources, setDynSources] = useState<string[]>([])
+  const [dynYears, setDynYears] = useState<string[]>([])
 
   const pageSize = 50
 
+  // 年度与自定义时间段互斥：年度优先，填日期即视为自定义
+  const buildFilter = useCallback((): ListFilter => {
+    const range = year
+      ? { start: `${year}-01-01 00:00:00`, end: `${year}-12-31 23:59:59` }
+      : {
+          start: startDate ? `${startDate} 00:00:00` : '',
+          end: endDate ? `${endDate} 23:59:59` : '',
+        }
+    return { owner: ownerFilter, direction, category, source, keyword, ...range }
+  }, [ownerFilter, direction, category, source, keyword, year, startDate, endDate])
+
   const loadLedger = useCallback(async () => {
-    const f = { owner: ownerFilter, direction, category, source, keyword }
+    const f = buildFilter()
     setExpanded([])
     setSelectedIds(new Set())
     if (viewDim === 'none') {
@@ -109,7 +124,7 @@ export default function LedgerPage() {
     setGroups(g)
     setEntries([])
     setTotal(n)
-  }, [ownerFilter, direction, category, source, keyword, sortBy, sortDir, page, viewDim])
+  }, [buildFilter, sortBy, sortDir, page, viewDim])
 
   useEffect(() => { if (dbReady) loadLedger() }, [dbReady, loadLedger])
 
@@ -119,7 +134,7 @@ export default function LedgerPage() {
     const locateKey = `${viewDim}:${id}`
     if (!id || locatedRef.current === locateKey || (!groups.length && !entries.length)) return
     ;(async () => {
-      const f = { owner: ownerFilter, direction, category, source, keyword }
+      const f = buildFilter()
       let hit = false
       if (viewDim === 'none') {
         hit = entries.some(r => r.id === id)
@@ -137,12 +152,13 @@ export default function LedgerPage() {
       locatedRef.current = locateKey
       setTimeout(() => document.querySelector(`[data-entry-id="${id}"]`)?.scrollIntoView({ block: 'center' }), 200)
     })()
-  }, [location.search, groups, entries, viewDim, ownerFilter, direction, category, source, keyword])
+  }, [location.search, groups, entries, viewDim, buildFilter])
 
   useEffect(() => {
     listOwners().then(setOwners)
     listCategories().then(setDynCategories)
     listSources().then(setDynSources)
+    listYears().then(setDynYears)
   }, [])
 
   const changeDim = (next: GroupDim) => {
@@ -164,7 +180,7 @@ export default function LedgerPage() {
       setExpanded(expanded.filter((_, i) => i !== idx))
       return
     }
-    const rows = await listEntriesByDim(dim, key, { owner: ownerFilter, direction, category, source, keyword })
+    const rows = await listEntriesByDim(dim, key, buildFilter())
     setExpanded([...expanded, { key: ek, rows }])
   }
 
@@ -182,7 +198,7 @@ export default function LedgerPage() {
     if (selectingPage) return
     setSelectingPage(true)
     try {
-      const f = { owner: ownerFilter, direction, category, source, keyword }
+      const f = buildFilter()
       let ids: number[]
       if (viewDim === 'none') {
         ids = entries.map(r => r.id)
@@ -205,6 +221,7 @@ export default function LedgerPage() {
     if (!confirm(`确定删除选中的 ${selectedIds.size} 条记录？此操作不可恢复。`)) return
     await deleteEntries([...selectedIds])
     setSelectedIds(new Set())
+    listYears().then(setDynYears)
     await loadLedger()
   }
 
@@ -218,7 +235,7 @@ export default function LedgerPage() {
     const reopen = expanded.map(e => e.key.slice(dim.length + 1))
     await loadLedger()
     if (!reopen.length) return
-    const f = { owner: ownerFilter, direction, category, source, keyword }
+    const f = buildFilter()
     const fresh = await Promise.all(reopen.map(key => listEntriesByDim(dim, key, f)))
     setExpanded(reopen.map((key, i) => ({ key: groupKey(dim, key), rows: fresh[i] })))
   }
@@ -403,6 +420,41 @@ export default function LedgerPage() {
                 <option value="amount_desc">{t("金额 高→低")}</option>
                 <option value="amount_asc">{t("金额 低→高")}</option>
               </select>
+            </div>
+          </div>
+        </div>
+
+        {/* 年度与自定义时间段：选年度会清空日期，填日期则切回自定义 */}
+        <div className="flex flex-col sm:flex-row sm:items-end gap-3 mt-3 pt-3 border-t border-rule">
+          <div className="w-full sm:w-[180px]">
+            <label className="text-xs text-muted block mb-1">{t('年度')}</label>
+            <select
+              value={year}
+              onChange={e => { setYear(e.target.value); setStartDate(''); setEndDate(''); setPage(1) }}
+              className="w-full"
+            >
+              <option value="">{t('全部年份')}</option>
+              {dynYears.map(y => <option key={y} value={y}>{y}</option>)}
+            </select>
+          </div>
+          <div className="flex-1 min-w-0">
+            <label className="text-xs text-muted block mb-1">{t('自定义时间段')}</label>
+            <div className="flex items-center gap-2">
+              <input
+                type="date"
+                value={startDate}
+                onChange={e => { setStartDate(e.target.value); setYear(''); setPage(1) }}
+                aria-label={t('开始日期')}
+                className="w-full min-w-0"
+              />
+              <span className="text-xs text-muted shrink-0">{t('至')}</span>
+              <input
+                type="date"
+                value={endDate}
+                onChange={e => { setEndDate(e.target.value); setYear(''); setPage(1) }}
+                aria-label={t('结束日期')}
+                className="w-full min-w-0"
+              />
             </div>
           </div>
         </div>

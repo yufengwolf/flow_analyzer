@@ -38,6 +38,7 @@ rows = [
  ('2026-02-08 10:00:00', 200, 'income',   'jd',     '乙公司', '劳务', '收入所得', '家人'),
  ('2026-02-09 10:00:00',  70, 'expense',  'jd',     '丙商店', '数码', '数码', '家人'),
  ('2026-02-10 10:00:00',  30, 'expense',  'alipay', '乙商店', '购物', '日常购物', '本人'),
+ ('2026-03-01 10:00:00',   0, 'expense',  'wechat', '零元店', '0 元', '日常购物', '本人'),
 ]
 for i, (t, a, d, src, cp, desc, cat, owner) in enumerate(rows, 1):
  c.execute('INSERT INTO ledger_entries (occurred_at,amount,direction,source,counterparty,description,category,owner,fingerprint,raw_json) VALUES (?,?,?,?,?,?,?,?,?,?)',
@@ -120,6 +121,17 @@ try {
     })()`)
     assert.ok(ok, `未找到下拉框: ${labelText}`)
   }
+  const setDateInput = async (index, value) => {
+    const ok = await evaluate(`(() => {
+      const el = [...document.querySelectorAll('input[type="date"]')][${index}];
+      if (!el) return false;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`)
+    assert.ok(ok, `未找到日期输入框: ${index}`)
+  }
   const setDim = async dim => {
     await setSelect('分组方式', dim)
     assert.ok(await waitFor(`document.querySelector('[data-testid="ledger-view"]')?.getAttribute('data-dim') === ${JSON.stringify(dim)}`), `维度切换失败: ${dim}`)
@@ -148,6 +160,21 @@ try {
       assert.ok(Math.abs(sum[k] - expected[k]) < 0.01, `${label} ${k} 应为 ${expected[k]}，实际 ${sum[k]}`)
     }
   }
+  const waitTotals = async (expected, label) => {
+    const until = Date.now() + 8000
+    let rows = []
+    while (Date.now() < until) {
+      rows = await readGroups()
+      const sum = rows.reduce((a, r) => ({
+        income: a.income + r.income, expense: a.expense + r.expense, count: a.count + r.count,
+      }), { income: 0, expense: 0, count: 0 })
+      if (rows.length === expected.groups
+        && ['income', 'expense', 'count'].every(k => Math.abs(sum[k] - expected[k]) < 0.01)) return rows
+      await new Promise(r => setTimeout(r, 150))
+    }
+    assertTotals(rows, expected, label)
+    return rows
+  }
 
   await navigate(`/${BLANK}`)
   const b64 = fs.readFileSync(DB_PATH).toString('base64')
@@ -169,6 +196,21 @@ try {
 
   await navigate('/ledger')
   assert.ok(await waitFor('document.querySelectorAll("tbody tr[data-group]").length > 0'), '流水页未加载')
+  assert.ok(!(await evaluate('document.body.innerText')).includes('零元店'), '0 元记录应在启动时被移除')
+
+  // 年度与自定义时间段筛选
+  const allExpected = { income: 500, expense: 450, count: 8, groups: 6 }
+  await setSelect('年度', '2026')
+  await waitTotals({ income: 500, expense: 250, count: 6, groups: 6 }, 'year filter')
+  await setSelect('年度', '')
+  await waitTotals(allExpected, 'clear year')
+
+  await setDateInput(0, '2026-02-01')
+  await setDateInput(1, '2026-02-28')
+  await waitTotals({ income: 200, expense: 100, count: 3, groups: 3 }, 'custom range')
+  await setDateInput(0, '')
+  await setDateInput(1, '')
+  await waitTotals(allExpected, 'clear custom range')
 
   const expected = { income: 500, expense: 450, count: 8 }
   const dimHeaders = { counterparty: '对方账户', year: '年', month: '月', category: '分类', owner: '归属人' }
@@ -264,6 +306,16 @@ try {
 
   await navigate('/report')
   assert.ok(await waitFor('document.body.innerText.includes("总支出")'), '报表未加载')
+  // 报表默认只看最近一年，这里切到全部年份与流水页口径对照
+  const scopeChanged = await evaluate(`(() => {
+    const sel = [...document.querySelectorAll('select')].find(s => [...s.options].some(o => o.value === 'all'));
+    if (!sel) return false;
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(sel, 'all');
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  })()`)
+  assert.ok(scopeChanged, '未找到报表统计范围下拉框')
+  assert.ok(await waitFor('document.body.innerText.includes("¥450.00")'), '报表全部年份总支出不一致')
   const reportText = await evaluate('document.body.innerText')
   assert.ok(reportText.includes('¥450.00'), `报表总支出应为 450.00: ${reportText.slice(0, 400)}`)
   const clicked = await evaluate(`(() => {
@@ -279,7 +331,7 @@ try {
   await navigate('/ledger?lang=en')
   assert.ok(await waitFor('document.body.innerText.includes("Group by")'), '英文模式未生效')
   const enText = await evaluate('document.body.innerText')
-  for (const kw of ['Ungrouped (all entries)', 'Select all on page']) {
+  for (const kw of ['Ungrouped (all entries)', 'Select all on page', 'Custom range']) {
     assert.ok(enText.includes(kw), `英文流水页缺少: ${kw}`)
   }
 
