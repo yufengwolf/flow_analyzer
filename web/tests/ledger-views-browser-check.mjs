@@ -125,11 +125,19 @@ try {
     assert.ok(await waitFor(`document.querySelector('[data-testid="ledger-view"]')?.getAttribute('data-dim') === ${JSON.stringify(dim)}`), `维度切换失败: ${dim}`)
     await new Promise(r => setTimeout(r, 250))
   }
+  const readHeaders = async () => await evaluate(`[...document.querySelectorAll('thead th')].map(x => x.textContent.trim())`)
   const readGroups = async () => await evaluate(`(() => {
     const num = s => Number(String(s || '').replace(/[^0-9.-]/g, '')) || 0;
+    const heads = [...document.querySelectorAll('thead th')].map(x => x.textContent.trim());
+    const idx = name => heads.findIndex(h => h.includes(name));
+    const iCp = idx('对方账户'), iIncome = idx('收入'), iExpense = idx('支出'), iTransfer = idx('转账'), iCount = idx('笔数');
     return [...document.querySelectorAll('tbody tr[data-group]')].map(tr => {
       const c = [...tr.querySelectorAll('td')].map(x => x.textContent.trim());
-      return { key: tr.getAttribute('data-group'), label: c[1], income: num(c[4]), expense: num(c[5]), transfer: num(c[6]), count: num(c[9]) };
+      return {
+        key: tr.getAttribute('data-group'), label: c[1],
+        cp: iCp > 0 ? c[iCp] : '', income: num(c[iIncome]), expense: num(c[iExpense]),
+        transfer: num(c[iTransfer]), count: num(c[iCount]),
+      };
     });
   })()`)
   const assertTotals = (rows, expected, label) => {
@@ -164,6 +172,7 @@ try {
   assert.ok(await waitFor('document.querySelectorAll("tbody tr[data-group]").length > 0'), '流水页未加载')
 
   const expected = { income: 500, expense: 450, transfer: 50, count: 8 }
+  const dimHeaders = { counterparty: '对方账户', year: '年', month: '月', source: '平台', category: '分类', owner: '归属人' }
   const cases = [
     ['counterparty', 6], ['year', 2], ['month', 3],
     ['source', 3], ['category', 4], ['owner', 2],
@@ -171,8 +180,18 @@ try {
   const results = []
   for (const [dim, groups] of cases) {
     await setDim(dim)
+    const heads = await readHeaders()
+    if (dim === 'counterparty') {
+      assert.ok(heads[1].includes(dimHeaders[dim]), '对方账户维度首列应为对方账户')
+      assert.ok(heads[2].includes('最后交易'), '对方账户维度无需重复显示对方账户列')
+    } else {
+      assert.ok(heads[1].includes(dimHeaders[dim]), `${dim} 维度首列应为 ${dimHeaders[dim]}`)
+      assert.ok(heads[2].includes('对方账户'), `${dim} 维度第二列应显示对方账户`)
+      assert.ok(heads[3].includes('最后交易'), `${dim} 维度时间列应排在对方账户之后`)
+    }
     const rows = await readGroups()
     assertTotals(rows, { ...expected, groups }, dim)
+    if (dim !== 'counterparty') assert.ok(rows.every(r => r.cp && r.cp !== '-'), `${dim} 分组缺少对方账户摘要`)
     if (dim === 'year') assert.ok(rows.some(r => r.label.includes('2026')), '年度分组缺少 2026')
     if (dim === 'month') assert.ok(rows.some(r => r.label.includes('2026-01')), '月度分组缺少 2026-01')
     if (dim === 'source') assert.ok(rows.some(r => r.label.includes('支付宝')), '平台分组缺少支付宝')
@@ -197,7 +216,7 @@ try {
     const num = s => Number(String(s || '').replace(/[^0-9.-]/g, '')) || 0;
     const rows = [...document.querySelectorAll('tbody tr[data-entry-id]')].map(tr => {
       const c = [...tr.querySelectorAll('td')].map(x => x.textContent.trim());
-      return { time: c[1], dir: c[5], amount: num(c[6]) };
+      return { time: c[2], cp: c[1], dir: c[5], amount: num(c[6]) };
     });
     return { rows, first: rows[0]?.time || '' };
   })()`)
@@ -222,6 +241,8 @@ try {
   await setDim('year')
   assert.ok(await waitFor('!!document.querySelector("tr[data-group=\\"year:2026\\"]")'), '深链切换年度后未找到 2026 分组')
   assert.ok(await waitFor('!!document.querySelector("[data-entry-id=\\"4\\"]")'), '深链切换年度后未展开定位流水')
+  const expandShot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+  fs.writeFileSync(path.join(TMP, 'ledger-year-expanded.png'), Buffer.from(expandShot.result.data, 'base64'))
 
   await navigate('/report')
   assert.ok(await waitFor('document.body.innerText.includes("总支出")'), '报表未加载')
@@ -247,7 +268,7 @@ try {
   const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
   fs.writeFileSync(path.join(TMP, 'ledger-views.png'), Buffer.from(shot.result.data, 'base64'))
   console.log('Ledger views browser check passed:', results.join(' '), '| report ¥500.00 / ¥450.00 / ¥50.00')
-  console.log('Screenshots:', path.join(TMP, 'ledger-detail.png'), path.join(TMP, 'ledger-views.png'))
+  console.log('Screenshots:', path.join(TMP, 'ledger-detail.png'), path.join(TMP, 'ledger-year-expanded.png'), path.join(TMP, 'ledger-views.png'))
 } finally {
   if (ws) ws.close()
   chrome.kill('SIGKILL')

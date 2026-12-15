@@ -40,6 +40,7 @@ const DICT: Record<string, Partial<Record<Lang, string>>> = {
   "工作日": { en: "Weekday" },
   "工作日 vs 周末": { en: "Weekday vs weekend" },
   "平台": { en: "Platform" },
+  "平台 / 说明": { en: "Platform / Note" },
   "平台分布": { en: "Platform breakdown" },
   "平均": { en: "Average" },
   "归属人": { en: "Owner" },

@@ -33,6 +33,7 @@ export interface GroupItem {
   key: string              // 分组键（对方名 / 年 / 月 / 平台 / 分类 / 归属人），用于展开匹配
   label: string            // 显示名（当前等于 key，UI 层可再格式化）
   counterparties: number   // 该组涉及的对方数（对方维度下恒为 1）
+  counterparty_names: string // 非对方维度下该组涉及的对方列表（截断），供表格展示
   // —— 兼容旧 UI 的字段，下一轮切换视图后可精简 ——
   counterparty: string
   last_time: string
@@ -114,6 +115,7 @@ export async function listGroups(
             ${expr} as label,
             ${expr} as counterparty,
             COUNT(DISTINCT counterparty) as counterparties,
+            SUBSTR(GROUP_CONCAT(DISTINCT NULLIF(counterparty, '')), 1, 160) as counterparty_names,
             MAX(occurred_at) as last_time,
             MAX(source) as source,
             GROUP_CONCAT(DISTINCT source) as sources,
