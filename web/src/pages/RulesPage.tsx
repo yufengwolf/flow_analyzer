@@ -10,7 +10,7 @@ import type { ImportBatch, LedgerEntry } from '@/core/types'
 import { getDB, inspectDatabaseBytes, replaceDatabase, resetAllData, type DatabaseInfo } from '@/core/storage'
 import { buildSnapshotZip, parseSnapshotFile } from '@/core/databaseSnapshot'
 import {
-  listCategories, listAllSubcategories, listSubcategories, addCategory, renameCategory, deleteCategory,
+  listCategories, listSubcategories, addCategory, renameCategory, deleteCategory,
   addSubcategory, renameSubcategory, deleteSubcategory,
   type CategoryRow, type SubcategoryRow,
 } from '@/core/categories'
@@ -60,9 +60,7 @@ export default function RulesPage() {
   const [restoring, setRestoring] = useState(false)
 
   const refresh = async () => {
-    const [c, k, f, allSubs] = await Promise.all([
-      listCategories(), listKeywords(), listFamilyAccounts(), listAllSubcategories(),
-    ])
+    const [c, k, f] = await Promise.all([listCategories(), listKeywords(), listFamilyAccounts()])
     setCats(c)
     setKeywords(k)
     setFamilies(f)
@@ -77,10 +75,10 @@ export default function RulesPage() {
       setDbInfo({
         entries: q('SELECT COUNT(*) AS n FROM ledger_entries'),
         batches: q('SELECT COUNT(*) AS n FROM import_batches'),
-        categories: c.length,
-        subcategories: allSubs.length,
-        keywords: k.length,
-        familyAccounts: f.length,
+        categories: q('SELECT COUNT(*) AS n FROM categories'),
+        subcategories: q('SELECT COUNT(*) AS n FROM subcategories'),
+        keywords: q('SELECT COUNT(*) AS n FROM category_keywords'),
+        familyAccounts: q('SELECT COUNT(*) AS n FROM family_accounts'),
         size: db.db.export().length,
       })
     } catch {}
@@ -111,8 +109,6 @@ export default function RulesPage() {
   const systemCount = selectedKeywords.filter(k => k.origin === 'system').length
   const userCount = selectedKeywords.filter(k => k.origin === 'user').length
   const weakCount = selectedKeywords.filter(k => isWeakKeyword(k.word)).length
-  const selectedCat = cats.find(c => c.name === selectedPrimary)
-  const selectedSub = subs.find(s => s.name === selectedSecondary)
 
   // ===== 关键词 =====
   const doAddKeyword = async () => {
@@ -145,7 +141,7 @@ export default function RulesPage() {
   }
 
   const doRenameCategory = async () => {
-    if (!selectedPrimary || selectedCat?.editable === false) return
+    if (!selectedPrimary) return
     const name = prompt('重命名一级分类（历史流水会一起更新）', selectedPrimary)?.trim()
     if (!name || name === selectedPrimary) return
     if (cats.some(c => c.name === name)) { alert(t("该一级分类已存在")); return }
@@ -155,7 +151,7 @@ export default function RulesPage() {
   }
 
   const doDeleteCategory = async () => {
-    if (!selectedPrimary || selectedCat?.editable === false) return
+    if (!selectedPrimary) return
     if (!confirm(`删除一级分类「${selectedPrimary}」？\n该分类下的二级和关键词会一并删除，历史流水归入「未分类」。`)) return
     await deleteCategory(selectedPrimary)
     await refresh()
@@ -175,7 +171,7 @@ export default function RulesPage() {
   }
 
   const doRenameSubcategory = async () => {
-    if (!selectedPrimary || selectedSecondary === RESERVED_SECONDARY || selectedSub?.editable === false) return
+    if (!selectedPrimary || selectedSecondary === RESERVED_SECONDARY) return
     const name = prompt('重命名二级分类（历史流水会一起更新）', selectedSecondary)?.trim()
     if (!name || name === selectedSecondary) return
     if (subs.some(s => s.name === name)) { alert(t("该二级分类已存在")); return }
@@ -187,7 +183,7 @@ export default function RulesPage() {
   }
 
   const doDeleteSubcategory = async () => {
-    if (!selectedPrimary || selectedSecondary === RESERVED_SECONDARY || selectedSub?.editable === false) return
+    if (!selectedPrimary || selectedSecondary === RESERVED_SECONDARY) return
     if (!confirm(`删除二级分类「${selectedPrimary}/${selectedSecondary}」？\n其关键词会一并删除，历史流水回到「${RESERVED_SECONDARY}」。`)) return
     await deleteSubcategory(selectedPrimary, selectedSecondary)
     const s = await listSubcategories(selectedPrimary)
@@ -396,7 +392,7 @@ export default function RulesPage() {
         <div className="flex items-center justify-between mb-3">
           <div className="text-xs text-muted">{t("一级分类")}</div>
           <div className="flex items-center gap-1.5">
-            {selectedPrimary && selectedCat?.editable !== false && (
+            {selectedPrimary && (
               <>
                 <button className="btn btn-ghost py-1 px-2 text-xs flex items-center gap-1" onClick={doRenameCategory} title={t("重命名一级")}>
                   <Pencil size={11} /> {t("改名")}
@@ -405,9 +401,6 @@ export default function RulesPage() {
                   <Trash2 size={11} /> {t("删除")}
                 </button>
               </>
-            )}
-            {selectedPrimary && selectedCat?.editable === false && (
-              <span className="text-[11px] text-muted">{t('来自分类文件')}</span>
             )}
             <button className="btn btn-ghost py-1 px-2 text-xs flex items-center gap-1" onClick={doAddCategory}>
               <Plus size={11} /> {t("一级")}
@@ -437,7 +430,7 @@ export default function RulesPage() {
           <div className="flex items-center justify-between mb-3">
             <div className="text-xs text-muted">「{selectedPrimary}」的二级分类</div>
             <div className="flex items-center gap-1.5">
-              {selectedSecondary !== RESERVED_SECONDARY && selectedSub?.editable !== false && (
+              {selectedSecondary !== RESERVED_SECONDARY && (
                 <>
                   <button className="btn btn-ghost py-1 px-2 text-xs flex items-center gap-1" onClick={doRenameSubcategory} title={t("重命名二级")}>
                     <Pencil size={11} /> {t("改名")}
@@ -446,9 +439,6 @@ export default function RulesPage() {
                     <Trash2 size={11} /> {t("删除")}
                   </button>
                 </>
-              )}
-              {selectedSecondary !== RESERVED_SECONDARY && selectedSub?.editable === false && (
-                <span className="text-[11px] text-muted">{t('来自分类文件')}</span>
               )}
               <button className="btn btn-ghost py-1 px-2 text-xs flex items-center gap-1" onClick={doAddSubcategory}>
                 <Plus size={11} /> {t("二级")}
@@ -494,9 +484,6 @@ export default function RulesPage() {
               <div className="text-xs text-muted mt-1">
                 {t("「仅作兜底」的词只有具体关键词都没命中时才生效，适合放「转账」这类宽泛词。")}
               </div>
-              <div className="text-[11px] text-muted mt-1">
-                {t("系统分类来自仓库，用户分类来自本地 keywords.user.json；两者的词会合并用于分类。")}
-              </div>
             </div>
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full sm:w-auto min-w-0">
               <input
@@ -540,15 +527,13 @@ export default function RulesPage() {
                 {isWeakKeyword(k.word) && (
                   <span className="text-[10px] px-1 rounded bg-amber/15">{t("兜底")}</span>
                 )}
-                {k.editable && (
-                  <button
-                    className="ml-1 text-muted hover:text-accent2 p-0.5 rounded"
-                    onClick={() => doDeleteKeyword(k.id, k.origin)}
-                    title={t('删除自定义关键词')}
-                  >
-                    <Minus size={10} />
-                  </button>
-                )}
+                <button
+                  className="ml-1 text-muted hover:text-accent2 p-0.5 rounded"
+                  onClick={() => doDeleteKeyword(k.id, k.origin)}
+                  title={k.origin === 'system' ? '删除系统关键词' : '删除'}
+                >
+                  <Minus size={10} />
+                </button>
               </div>
             ))}
           </div>

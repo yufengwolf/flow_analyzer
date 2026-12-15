@@ -25,7 +25,7 @@ export async function ensureSeeded(): Promise<void> {
   // 1. 一级分类：只在从未播种过时填充，来源是 keywords.json 的键，之后完全由用户维护
   const catCount = db.exec('SELECT COUNT(*) as c FROM categories')[0]?.c ?? 0
   if (!meta('categories_seeded') && catCount === 0) {
-    Object.keys(seeds.systemKeywords).forEach((name, i) => {
+    Object.keys(seeds.keywords).forEach((name, i) => {
       db.run('INSERT OR IGNORE INTO categories(name, sort, origin) VALUES (?, ?, ?)', [name, i, 'system'])
     })
     setMeta('categories_seeded', new Date().toISOString())
@@ -62,7 +62,7 @@ export async function ensureSeeded(): Promise<void> {
   // 3. 首次播种系统关键词（全部挂一级的未分类桶）
   if (firstRun) {
     let sort = 0
-    for (const [primary, value] of Object.entries(seeds.systemKeywords)) {
+    for (const [primary, value] of Object.entries(seeds.keywords)) {
       const secondaries = Array.isArray(value) ? { [RESERVED_SECONDARY]: value } : value
       for (const [secondary, words] of Object.entries(secondaries)) {
         const sub = secondary || RESERVED_SECONDARY
@@ -91,7 +91,7 @@ export async function ensureSeeded(): Promise<void> {
   const SYNC_VERSION = '20261213-jd-categories'
   if (meta('seed_words_sync') !== SYNC_VERSION) {
     let sort = (db.exec('SELECT COALESCE(MAX(sort),0) s FROM category_keywords')[0] as any)?.s || 0
-    for (const [primary, value] of Object.entries(seeds.systemKeywords)) {
+    for (const [primary, value] of Object.entries(seeds.keywords)) {
       const secondaries = Array.isArray(value) ? { [RESERVED_SECONDARY]: value } : value
       for (const [secondary, words] of Object.entries(secondaries)) {
         const sub = secondary || RESERVED_SECONDARY

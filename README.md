@@ -15,9 +15,9 @@ flow-analyzer/
 
 | 文件 | 内容 |
 |---|---|
-| `keywords.json` | 系统级分类：一级 → 二级 → 关键词；一级即文件的键，默认词都在「未分类」；平台原分类也已并入 |
-| `keywords.user.json` | 用户级分类（本地私有，`.gitignore` 排除，不上传）；结构同 `keywords.json`；不存在时自动忽略 |
-| `keywords.user.example.json` | 用户级分类示例，供复制成 `keywords.user.json` 后修改 |
+| `keywords.json` | 共享分类：一级 → 二级 → 关键词；一级即文件的键，默认词都在「未分类」；平台原分类也已并入 |
+| `keywords.user.json` | 本地私有分类（`.gitignore` 排除，不进仓库 / 不上传）；结构同 `keywords.json`，仅用于自己部署时追加个人分类；不存在时自动忽略 |
+| `keywords.user.example.json` | 示例，供复制成 `keywords.user.json` 后修改 |
 | `channels.json` | 消费渠道列表 |
 | `family_accounts.json` | 家庭名单（匹配即忽略） |
 
@@ -54,9 +54,9 @@ npm run build     # 产出 dist/，直接扔 Cloudflare Pages
 
 ## 种子同步
 
-- `keywords.json`：系统级只读基线；web 版每次运行都读取，`keywords.user.json` 作为用户级补充合并后展示和使用
-- `keywords.user.json`：用户级本地分类，不会进入仓库 / 上传；结构与 `keywords.json` 相同，新增一级、二级或关键词都会追加到系统分类之后
-- 页面上新增 / 删除的自定义关键词仍存在浏览器本地数据库；来自两份分类文件的项和词在页面上只读，需改本地文件后刷新
+- `keywords.json`：共享分类基线；web 版首次运行时播种进浏览器数据库，之后分类以数据库为准
+- `keywords.user.json`：本地私有补充（不会进入仓库 / 上传），结构与 `keywords.json` 相同；构建时和 `keywords.json` 合并成同一份种子，你自己的分类就混在里面，运行起来和页面上加的没有区别
+- 运行时分类、页面增删改、导入导出都只认浏览器数据库这一份；不要把个人分类写进仓库的 `keywords.json`
 - `channels.json`：每次启动实时读取，改完重启即生效
 - `family_accounts.json`：仅首次播种
 - web 版由 `vite.config.ts` 的 `copy-seeds` 插件在 dev / build 时拷贝到 `public/seeds/`
@@ -73,11 +73,11 @@ npm run build     # 产出 dist/，直接扔 Cloudflare Pages
 
 ## 分类体系
 
-- 一级分类：系统 `keywords.json` + 本地 `keywords.user.json` 合并展示；页面新增的自定义一级存在浏览器数据库，来自文件的项只读
-- 二级分类：同样由两份分类文件合并；「未分类」为隐式桶，页面新增的自定义二级存在浏览器数据库
-- 关键词：文件关键词路径统一 `一级/二级`，一级关键词落在 `一级/未分类`；页面新增的自定义关键词存在浏览器数据库，文件里的词只读
+- 一级分类：数据库 `categories` 表；首次启动时由 `keywords.json` + 本地 `keywords.user.json` 合并播种（顺序即显示顺序），之后完全由页面维护
+- 二级分类：数据库 `subcategories` 表；来自两份种子文件的二级键或页面新增，「未分类」为隐式桶
+- 关键词：数据库 `category_keywords` 表，路径统一 `一级/二级`，一级关键词落在 `一级/未分类`
 - 弱兜底词：以 `~` 开头的关键词（如 `~转账`、`~转账红包`）只在所有普通关键词都没命中时参与匹配，避免宽泛词吞掉具体消费
-- 同分命中按 `keywords.json` 定义的一级 / 二级顺序裁决，不再按数据库分类名的字符串顺序裁决
+- 同分命中按种子文件定义的一级 / 二级顺序裁决，不再按数据库分类名的字符串顺序裁决
 - 兜底：普通关键词、弱兜底词都没命中 → 「其他/未分类」（若「其他」一级不存在则退回「未分类」）；平台原分类已作为普通关键词并入 `keywords.json`
 - 改名一级会级联更新二级、关键词和历史流水；删除一级则历史流水归入「未分类」
 

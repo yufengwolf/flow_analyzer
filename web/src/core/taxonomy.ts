@@ -1,91 +1,40 @@
-// 分类种子：系统级只读 + 用户级本地私有（keywords.user.json）
-// - keywords.json：仓库内系统基线，保持原有内容
-// - keywords.user.json：本地私有覆盖，被 .gitignore 排除，不进仓库 / 不上传
-// - 页面展示与分类匹配：两者合并，用户文件里的新增项排在系统项之后
+// 种子数据 —— 从 /seeds/*.json 加载（Vite 会把根 seeds/ 自动拷贝到 public/seeds/）
+// keywords.json 是仓库内的系统基线；keywords.user.json 是本地私有补充（被 .gitignore 排除，不进仓库 / 不上传）。
+// 两者在加载时合并成同一棵分类树，之后和原来完全一样：首次运行播种进数据库，
+// 运行时一律以数据库为准，页面上照常增删改，导入导出也照常包含这些分类。
 
-export type KeywordTree = Record<string, Record<string, string[]>>
+type KeywordTree = Record<string, Record<string, string[]> | string[]>
 
-export interface Seeds {
-  /** 系统 + 用户合并后的最终分类树（页面展示 / 分类匹配使用） */
+interface Seeds {
+  // 一级 -> 二级 -> 关键词；默认关键词在「未分类」下，键顺序即一级显示顺序
   keywords: KeywordTree
-  /** 仅系统级，保持 keywords.json 原样 */
-  systemKeywords: KeywordTree
-  /** 仅用户级，来自本地 keywords.user.json；不存在时为空 */
-  userKeywords: KeywordTree
   channels: Set<string>
   familyAccounts: string[]
 }
 
-export interface FlatKeyword {
-  category: string          // 一级/二级
-  word: string              // 原样保留 ~ 弱词前缀
-  origin: 'system' | 'user'
-  sort: number              // 合并后的稳定顺序
-}
-
 let _cached: Seeds | null = null
 
-/** 把旧格式（一级 -> 词数组）统一成「一级 -> 二级 -> 词数组」 */
-export function normalizeKeywordTree(input: unknown): KeywordTree {
-  const out: KeywordTree = {}
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return out
-  for (const [primary, value] of Object.entries(input as Record<string, unknown>)) {
-    const name = String(primary || '').trim()
-    if (!name) continue
-    const secondaryMap: Record<string, string[]> = {}
-    if (Array.isArray(value)) {
-      secondaryMap['未分类'] = value.map(String)
-    } else if (value && typeof value === 'object') {
-      for (const [secondary, words] of Object.entries(value as Record<string, unknown>)) {
-        const sub = String(secondary || '未分类').trim() || '未分类'
-        secondaryMap[sub] = Array.isArray(words) ? words.map(String) : []
-      }
-    }
-    out[name] = secondaryMap
-  }
-  return out
-}
-
-/** 用户级树合并进系统级树：系统项原样保留，用户新增项追加；词按精确值去重 */
+/** 把本地用户分类合并进系统分类：一级追加在后，同一路径下的词去重，不改写入参 */
 export function mergeKeywordTrees(system: KeywordTree, user: KeywordTree): KeywordTree {
+  const asMap = (v: Record<string, string[]> | string[]): Record<string, string[]> =>
+    Array.isArray(v) ? { 未分类: v } : v
+
   const out: KeywordTree = {}
-  for (const [primary, secondaries] of Object.entries(system)) {
-    out[primary] = {}
-    for (const [secondary, words] of Object.entries(secondaries)) {
-      out[primary][secondary] = [...new Set(words.filter(Boolean))]
-    }
+  for (const [primary, value] of Object.entries(system)) {
+    const sub: Record<string, string[]> = {}
+    for (const [name, words] of Object.entries(asMap(value))) sub[name] = [...words]
+    out[primary] = sub
   }
-  for (const [primary, secondaries] of Object.entries(user)) {
-    if (!out[primary]) out[primary] = {}
-    for (const [secondary, words] of Object.entries(secondaries)) {
-      const target = out[primary][secondary] ?? (out[primary][secondary] = [])
-      for (const word of words) {
-        if (word && !target.includes(word)) target.push(word)
+  for (const [primary, value] of Object.entries(user)) {
+    const target = (out[primary] ??= {}) as Record<string, string[]>
+    for (const [name, words] of Object.entries(asMap(value))) {
+      const list = (target[name] ??= [])
+      for (const w of words) {
+        if (w && !list.includes(w)) list.push(w)
       }
     }
   }
   return out
-}
-
-/** 按树顺序展开关键词，供规则页和分类引擎共用 */
-export function flattenKeywordTree(tree: KeywordTree, origin: 'system' | 'user'): FlatKeyword[] {
-  const rows: FlatKeyword[] = []
-  let sort = 0
-  for (const [primary, secondaries] of Object.entries(tree)) {
-    for (const [secondary, words] of Object.entries(secondaries)) {
-      for (const word of words) {
-        const clean = String(word || '').trim()
-        if (!clean) continue
-        rows.push({
-          category: `${primary}/${secondary || '未分类'}`,
-          word: clean,
-          origin,
-          sort: sort++,
-        })
-      }
-    }
-  }
-  return rows
 }
 
 async function fetchJson(url: string): Promise<unknown | null> {
@@ -103,12 +52,8 @@ export async function loadSeeds(): Promise<Seeds> {
     fetchJson('/seeds/channels.json'),
     fetchJson('/seeds/family_accounts.json'),
   ])
-  const systemKeywords = normalizeKeywordTree(kws)
-  const userKeywords = normalizeKeywordTree(userKws ?? {})
   _cached = {
-    keywords: mergeKeywordTrees(systemKeywords, userKeywords),
-    systemKeywords,
-    userKeywords,
+    keywords: mergeKeywordTrees((kws ?? {}) as KeywordTree, (userKws ?? {}) as KeywordTree),
     channels: new Set((chans as string[] | null) ?? []),
     familyAccounts: (fams as string[] | null) ?? [],
   }

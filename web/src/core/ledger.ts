@@ -3,7 +3,6 @@
 
 import { getDB } from './storage'
 import { logChange } from './audit'
-import { flattenKeywordTree, loadSeeds } from './taxonomy'
 import type { LedgerEntry, ImportBatch } from './types'
 
 export interface ListFilter {
@@ -277,70 +276,22 @@ export async function countEntries(): Promise<number> {
 
 // ===== 关键词 CRUD =====
 
-export interface CategoryKeywordRow {
-  id: number
-  category: string
-  word: string
-  origin: string
-  sort: number
-  editable: boolean
-}
+export interface CategoryKeywordRow { id: number; category: string; word: string; origin: string; sort: number }
 
-function keywordPath(category: string): string {
-  return category.includes('/') ? category : `${category}/未分类`
-}
-
-/** 系统文件 + 本地用户文件 + 页面自定义关键词；文件里的词只读，id 用负数标记 */
 export async function listKeywords(): Promise<CategoryKeywordRow[]> {
   const db = await getDB()
-  const seeds = await loadSeeds()
-  const fileRows = [
-    ...flattenKeywordTree(seeds.systemKeywords, 'system'),
-    ...flattenKeywordTree(seeds.userKeywords, 'user'),
-  ].map((r, i) => ({ ...r, id: -(i + 1), editable: false }))
-
-  const dbRows = (db.exec(
-    `SELECT id, category, word, origin, sort FROM category_keywords
-      WHERE COALESCE(origin, 'system') = 'user' ORDER BY category, sort, id`,
-  ) as (Omit<CategoryKeywordRow, 'editable'> & { origin: string })[])
-    .filter(r => String(r.word || '').trim())
-    .map(r => ({
-      id: Number(r.id),
-      category: keywordPath(String(r.category || '')),
-      word: String(r.word),
-      origin: 'user',
-      sort: Number(r.sort) || 0,
-      editable: true,
-    }))
-
-  const seen = new Set(fileRows.map(r => `${r.category}|${r.word}`))
-  return [
-    ...fileRows,
-    ...dbRows.filter(r => {
-      const k = `${r.category}|${r.word}`
-      if (seen.has(k)) return false
-      seen.add(k)
-      return true
-    }),
-  ]
+  return db.exec('SELECT * FROM category_keywords ORDER BY category, sort, id') as CategoryKeywordRow[]
 }
 
 export async function addKeyword(category: string, word: string): Promise<void> {
-  const clean = String(word || '').trim()
-  if (!clean) return
   const db = await getDB()
   db.run('INSERT INTO category_keywords(category, word, origin, sort) VALUES (?, ?, ?, (SELECT COALESCE(MAX(sort),0)+1 FROM category_keywords WHERE category=?))',
-    [keywordPath(category), clean, 'user', keywordPath(category)])
+    [category, word, 'user', category])
   await db.save()
 }
 
 export async function deleteKeyword(id: number): Promise<void> {
-  if (id < 0) throw new Error('来自分类文件的关键词，请在本地用户分类文件中删除')
   const db = await getDB()
-  const rows = db.exec('SELECT origin FROM category_keywords WHERE id = ?', [id]) as { origin: string }[]
-  if (rows[0] && (rows[0].origin || 'system') !== 'user') {
-    throw new Error('系统关键词不能在这里删除')
-  }
   db.run('DELETE FROM category_keywords WHERE id = ?', [id])
   await db.save()
 }

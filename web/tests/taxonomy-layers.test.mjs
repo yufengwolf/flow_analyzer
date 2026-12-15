@@ -21,43 +21,36 @@ try {
     target: 'node20',
     logLevel: 'silent',
   })
-  const { normalizeKeywordTree, mergeKeywordTrees, flattenKeywordTree } = require(out)
+  const { mergeKeywordTrees } = require(out)
 
-  const system = normalizeKeywordTree({
+  const system = {
     日常购物: { 未分类: ['超市', '便利蜂'] },
-    收入所得: ['工资'],
-  })
-  const user = normalizeKeywordTree({
+    收入所得: { 未分类: ['工资'] },
+  }
+  const user = {
     日常购物: { 常用商户: ['我的店', '超市'] },
     我的分类: { 未分类: ['专属词'] },
-  })
+  }
   const systemBefore = JSON.stringify(system)
+  const userBefore = JSON.stringify(user)
 
   const merged = mergeKeywordTrees(system, user)
 
-  // 系统基线不被改写
-  assert.equal(JSON.stringify(system), systemBefore, '合并不能改写系统级树')
-  assert.deepEqual(Object.keys(system), ['日常购物', '收入所得'])
+  // 入参不被改写
+  assert.equal(JSON.stringify(system), systemBefore, '合并不能改写系统树')
+  assert.equal(JSON.stringify(user), userBefore, '合并不能改写用户树')
 
-  // 用户新增分类追加在系统之后，已有分类的路径/词合并
+  // 合成一棵树：用户新增一级追加在后，已有一级的路径 / 词合并，同路径词去重
   assert.deepEqual(Object.keys(merged), ['日常购物', '收入所得', '我的分类'])
   assert.deepEqual(merged['日常购物']['未分类'], ['超市', '便利蜂'])
-  // 同一路径内重复词只保留一份；跨二级路径允许复用同一词（用户词优先级更高）
   assert.deepEqual(merged['日常购物']['常用商户'], ['我的店', '超市'])
-  assert.equal(merged['日常购物']['未分类'].filter(w => w === '超市').length, 1)
   assert.deepEqual(merged['我的分类']['未分类'], ['专属词'])
 
-  // 展开后系统词仍是 system，用户词是 user；弱词前缀原样保留
-  const rows = [
-    ...flattenKeywordTree(system, 'system'),
-    ...flattenKeywordTree(user, 'user'),
-  ]
-  assert.ok(rows.some(r => r.category === '日常购物/未分类' && r.word === '超市' && r.origin === 'system'))
-  assert.ok(rows.some(r => r.category === '我的分类/未分类' && r.word === '专属词' && r.origin === 'user'))
-  const weak = flattenKeywordTree(normalizeKeywordTree({ 人情往来: ['~转账'] }), 'system')
-  assert.equal(weak[0].word, '~转账', '弱词前缀必须原样保留')
+  // 兼容旧格式：一级直接是词数组
+  const legacy = mergeKeywordTrees({ 人情往来: ['~转账'] }, { 人情往来: ['红包'] })
+  assert.deepEqual(legacy['人情往来']['未分类'], ['~转账', '红包'], '旧格式词数组归一到未分类')
 
-  console.log('Taxonomy layering tests passed: system immutable, user merged, weak words preserved')
+  console.log('Taxonomy merge tests passed: 单树合并、入参不变、旧格式兼容')
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }
