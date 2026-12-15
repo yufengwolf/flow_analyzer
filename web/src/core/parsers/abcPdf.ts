@@ -175,11 +175,14 @@ function toParsedRow(raw: RawRow, meta: PdfMeta): ParsedRow | null {
 export async function parseAbcPdf(buffer: ArrayBuffer): Promise<AbcPdfResult> {
   const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise
   try {
-    const items: TextItem[] = []
+    // 必须逐页分组：不同页的行 y 坐标完全相同（143、158…），
+    // 合并后按 y 抓取会把第 1 页行和第 2 页行拼成同一行，金额/日期解析失败导致整页漏单。
+    const pageItems: TextItem[][] = []
     for (let p = 1; p <= doc.numPages; p++) {
       const page = await doc.getPage(p)
       const content = await page.getTextContent()
       const height = page.view[3]
+      const items: TextItem[] = []
       for (const item of content.items) {
         if (!('str' in item) || !item.str.trim()) continue
         items.push({
@@ -188,15 +191,18 @@ export async function parseAbcPdf(buffer: ArrayBuffer): Promise<AbcPdfResult> {
           str: item.str,
         })
       }
+      pageItems.push(items)
     }
 
-    const allText = items.map(i => i.str).join('\n')
+    const allItems = pageItems.flat()
+    const allText = allItems.map(i => i.str).join('\n')
     if (!allText.includes('中国农业银行')) {
       throw new Error('未识别为农业银行交易明细')
     }
 
-    const meta = readMeta(items)
-    const rows = groupRows(items)
+    const meta = readMeta(allItems)
+    const rows = pageItems
+      .flatMap(items => groupRows(items))
       .map(raw => toParsedRow(raw, meta))
       .filter((r): r is ParsedRow => !!r)
     if (!rows.length) throw new Error('农业银行 PDF 里没找到可识别的交易明细')

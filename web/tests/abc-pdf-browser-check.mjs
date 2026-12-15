@@ -30,36 +30,45 @@ const dbFile = path.join(TMP, 'seed.db')
 assert.equal(spawnSync(PY, ['-c', `import sqlite3,sys\nc=sqlite3.connect(sys.argv[1])\nc.executescript(${JSON.stringify(schema)})\nc.commit();c.close()`, dbFile], { encoding: 'utf8' }).status, 0)
 const seedDB = fs.readFileSync(dbFile).toString('base64')
 
-// 生成不含真实账户信息的同版式 PDF：含折行对手信息与重复日志号
+// 生成不含真实账户信息的同版式 PDF：两页行 y 坐标完全相同（真实农行版式），
+// 含折行对手信息与重复日志号；旧实现按全库 y 抓行会把两页拼成一行导致漏单。
 const pdfFile = path.join(TMP, 'abc-statement.pdf')
 const genPy = `
 import pymupdf, sys
-doc = pymupdf.open(); page = doc.new_page(width=595, height=842)
+doc = pymupdf.open()
 font_path = 'C:/Windows/Fonts/simhei.ttf'
-page.insert_font(fontname='hei', fontfile=font_path)
-def put(x, y, s, size=8):
-    page.insert_text((x, y), s, fontname='hei', fontsize=size)
-put(50, 75, '户名：测试用户', 9)
-put(432.5, 75, '账户：6228480000000000000', 9)
-put(50, 105, '起止日期：20261101-20261214', 9)
-put(401, 105, '电子流水号：ABC-TEST-001', 9)
-put(217.5, 60, '中国农业银行账户活期交易明细清单', 10)
-for x, s in [(52,'交易日期'),(97.2,'交易时间'),(137.6,'交易摘要'),(178,'交易金额'),(218.5,'本次余额'),(258.9,'对手信息'),(311.2,'日志号'),(356.4,'交易渠道'),(396.8,'交易附言')]:
-    put(x, 125.5, s)
-rows = [
+HEADERS = [(52,'交易日期'),(97.2,'交易时间'),(137.6,'交易摘要'),(178,'交易金额'),(218.5,'本次余额'),(258.9,'对手信息'),(311.2,'日志号'),(356.4,'交易渠道'),(396.8,'交易附言')]
+COLS = [52,97.2,137.6,178,218.5,258.9,311.2,356.4,396.8]
+def make_page(rows, page_no):
+    page = doc.new_page(width=595, height=842)
+    page.insert_font(fontname='hei', fontfile=font_path)
+    def put(x, y, s, size=8):
+        page.insert_text((x, y), s, fontname='hei', fontsize=size)
+    put(50, 75, '户名：测试用户', 9)
+    put(432.5, 75, '账户：6228480000000000000', 9)
+    put(50, 105, '起止日期：20260101-20261214', 9)
+    put(401, 105, '电子流水号：ABC-TEST-001', 9)
+    put(217.5, 60, '中国农业银行账户活期交易明细清单', 10)
+    for x, s in HEADERS: put(x, 125.5, s)
+    for y, vals in rows:
+        for x, v in zip(COLS, vals): put(x, y, v)
+    put(50, 210, '该交易明细因不可预测的非人控技术原因可能导致数据缺失，明细内容仅供参考')
+    put(270.5, 822, '第%d页，共2页' % page_no)
+make_page([
  (143, ['20261201','101010','支付宝','-12.34','100.00','测试商家甲','A000000001','电子商务','UA111测试商家甲公司']),
  (158, ['20261121','','结息','+0.01','112.34','--','0000000001','','个人活期结息']),
  (173, ['20261121','','利息税','+0.00','112.33','--','0000000001','','个人活期结息']),
  (188, ['20261101','095500','微信支付','-5.00','112.32','测试商户乙','B000000002','电子商务','NA222测试商户乙']),
-]
-for y, vals in rows:
-    for x, v in zip([52,97.2,137.6,178,218.5,258.9,311.2,356.4,396.8], vals):
-        put(x, y, v)
-# 折行：第一行对手信息末尾补字，第二行续在下一基线
-put(258.9, 143, '公司')
-put(396.8, 188, '服务')
-put(50, 210, '该交易明细因不可预测的非人控技术原因可能导致数据缺失，明细内容仅供参考')
-put(270.5, 822, '第1页，共1页')
+], 1)
+# 第 2 页使用与第 1 页完全相同的 y=143/158：跨页混行会拼出 2026120120261005 / -12.34-7.77
+make_page([
+ (143, ['20261005','091010','财付通','-7.77','88.00','测试商家丙','C000000003','电子商务','UA333测试商家丙']),
+ (158, ['20261006','101010','支付宝','+8.88','96.88','测试商家丁','D000000004','电子商务','NA444测试商家丁']),
+], 2)
+# 折行：第 1 页对手信息末尾补字
+p = doc[0]
+p.insert_text((258.9, 143), '公司', fontname='hei', fontsize=8)
+p.insert_text((396.8, 188), '服务', fontname='hei', fontsize=8)
 doc.save(sys.argv[1])
 `
 assert.equal(spawnSync(PY, ['-c', genPy, pdfFile], { encoding: 'utf8' }).status, 0)
@@ -177,9 +186,9 @@ try {
     const el = [...document.querySelectorAll('div')].find(x => x.textContent.includes('农行测试明细.pdf') && x.className.includes('rounded-md'))
     if (!el) return false; el.click(); return true
   })()`), '未找到 PDF 文件行')
-  assert.ok(await waitFor('document.querySelectorAll(\'tbody tr\').length === 4'), '预览行数不对')
+  assert.ok(await waitFor('document.querySelectorAll(\'tbody tr\').length === 6'), '预览行数不对（跨页漏单）')
   const previewText = await evaluate('document.querySelector(\'table\').innerText')
-  for (const marker of ['2026-12-01', '2026-11-21', '测试商家甲公司', '12.34']) {
+  for (const marker of ['2026-12-01', '2026-11-21', '2026-10-05', '测试商家甲公司', '测试商家丙', '12.34']) {
     assert.ok(previewText.includes(marker), `预览缺少 ${marker}: ${previewText}`)
   }
 
@@ -198,7 +207,7 @@ print(json.dumps(rows,ensure_ascii=False))`
   const r = spawnSync(PY, ['-c', query, checkDb], { encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
   const rows = JSON.parse(r.stdout)
-  assert.equal(rows.length, 4, '折行/重复日志号导致行数不对')
+  assert.equal(rows.length, 6, '跨页同坐标行被拼接导致漏单')
   const byOrder = Object.fromEntries(rows.map(x => [x[5], x]))
   assert.equal(byOrder['A000000001'][2], 'expense')
   assert.equal(byOrder['A000000001'][3], '测试商家甲公司')
@@ -210,8 +219,14 @@ print(json.dumps(rows,ensure_ascii=False))`
   assert.equal(interestRow[2], 'income')
   assert.equal(byOrder['B000000002'][3], '测试商户乙')
   assert.ok(byOrder['B000000002'][4].includes('服务'), '附言折行未合并')
+  assert.equal(byOrder['C000000003'][1], 7.77, '第 2 页行金额被拼接')
+  assert.equal(byOrder['C000000003'][2], 'expense')
+  assert.equal(byOrder['C000000003'][3], '测试商家丙')
+  assert.equal(byOrder['D000000004'][1], 8.88, '第 2 页行金额被拼接')
+  assert.equal(byOrder['D000000004'][2], 'income')
+  assert.equal(byOrder['D000000004'][3], '测试商家丁')
 
-  console.log('ABC PDF browser check passed: 4 rows, wrapped counterparty, duplicate log, zero-amount ignore')
+  console.log('ABC PDF browser check passed: 6 rows across 2 pages, wrapped counterparty, duplicate log, zero-amount ignore')
 } finally {
   if (ws) ws.close()
   chrome.kill('SIGKILL')
