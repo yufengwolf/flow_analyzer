@@ -8,6 +8,7 @@ import { detectAndParse, isBillFile } from '@/core/parsers/detect'
 import { classifyRows } from '@/core/classify'
 import { reconcileRefunds } from '@/core/refunds'
 import { reconcileCrossDedupe } from '@/core/crossDedupe'
+import { reconcileInternalTransfers } from '@/core/internalTransfer'
 import type { ParsedRow, BalanceCheck } from '@/core/parsers/detect'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
@@ -218,11 +219,22 @@ export default function ImportPage() {
       dedupeMsg = ' · 跨平台去重失败（可在处理记录中查看）'
     }
 
+    // 内部转账配对：银行把支付渠道写成对方户名时，用对面家庭成员流水归一
+    let transferMsg = ''
+    try {
+      const tr = await reconcileInternalTransfers()
+      if (tr.matched) {
+        transferMsg = ` · 内部转账 ${tr.matched} 笔已配对归一，¥${tr.totalAmount.toFixed(2)} 不再计入收支`
+      }
+    } catch {
+      transferMsg = ' · 内部转账配对失败（可在设置页重试）'
+    }
+
     // 刷新 owners
     const ownersNow = db.exec("SELECT DISTINCT owner FROM ledger_entries WHERE owner IS NOT NULL AND owner != '' ORDER BY owner")
     setOwners(ownersNow.map(r => r.owner as string))
 
-    setLastResult(`✅ 导入完成：新增 ${totalInserted} 条，重复跳过 ${totalSkipped} 条${refundMsg}${dedupeMsg}`)
+    setLastResult(`✅ 导入完成：新增 ${totalInserted} 条，重复跳过 ${totalSkipped} 条${refundMsg}${dedupeMsg}${transferMsg}`)
     setImportResultOpen(true)
     setFiles([])
     setPreview([])

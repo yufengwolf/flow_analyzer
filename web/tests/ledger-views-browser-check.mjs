@@ -182,11 +182,17 @@ try {
     assert.ok(!heads.some(h => h.includes('转账')), `${dim} 表格不应显示转账列`)
     if (dim === 'counterparty') {
       assert.ok(heads[1].includes('对方账户'), '对方账户维度首列应为对方账户')
-      assert.ok(heads[2].includes('最后交易'), '对方账户维度无需重复显示对方账户列')
+      assert.ok(heads[2].includes('归属人'), '对方账户维度第二列应显示归属人')
+      assert.ok(heads[3].includes('最后交易'), '对方账户维度时间列应排在归属人之后')
     } else {
       assert.ok(heads[1].includes(dimHeaders[dim]), `${dim} 维度首列应为 ${dimHeaders[dim]}`)
       assert.ok(heads[2].includes('对方账户'), `${dim} 维度第二列应显示对方账户`)
-      assert.ok(heads[3].includes('最后交易'), `${dim} 维度时间列应排在对方账户之后`)
+      if (dim === 'owner') {
+        assert.ok(heads[3].includes('最后交易'), '归属人维度不重复显示归属人列')
+      } else {
+        assert.ok(heads[3].includes('归属人'), `${dim} 维度第三列应显示归属人`)
+        assert.ok(heads[4].includes('最后交易'), `${dim} 维度时间列应排在归属人之后`)
+      }
       if (dim === 'category') {
         assert.equal(heads.filter(h => h === '分类').length, 1, '分类维度不应重复显示分类列')
       }
@@ -221,13 +227,15 @@ try {
     const rows = [...document.querySelectorAll('tbody tr[data-entry-id]')].map(tr => {
       const c = [...tr.querySelectorAll('td')].map(x => x.textContent.trim());
       return {
-        time: c[idx('最后交易')], cp: c[idx('对方账户')], dir: c[idx('平台 / 说明')],
+        time: c[idx('最后交易')], cp: c[idx('对方账户')], owner: c[idx('归属人')], dir: c[idx('平台 / 说明')],
         income: num(c[idx('收入')]), expense: num(c[idx('支出')]),
       };
     });
     return { heads, rows, first: rows[0]?.time || '' };
   })()`)
   assert.ok(!detail.heads.some(h => h.includes('转账')), '明细表格不应显示转账列')
+  assert.ok(detail.heads.includes('归属人'), '明细表格应显示归属人列')
+  assert.ok(detail.rows.every(r => r.owner === '本人' || r.owner === '家人'), '明细归属人列应显示账单归属')
   assert.ok(detail.first.includes('2026-02-10'), `明细默认应按时间倒序，实际首行 ${detail.first}`)
   const sum = detail.rows.reduce((a, r) => {
     if (r.dir.includes('转账')) return a

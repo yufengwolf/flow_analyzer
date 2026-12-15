@@ -9,6 +9,7 @@ export type AuditAction =
   | 'manual_restore'
   | 'refund_net' | 'refund_ignore' | 'refund_standalone'
   | 'cross_dedup' | 'cross_dedup_restore'
+  | 'internal_transfer' | 'internal_transfer_restore'
   | 'family_ignore' | 'reclassify' | 'delete' | 'batch_delete'
 
 export interface ChangeSnapshot {
@@ -51,6 +52,7 @@ export interface LogInput {
 const ACTIONS: AuditAction[] = [
   'manual_ignore', 'manual_transfer', 'manual_expense', 'manual_income', 'manual_restore',
   'refund_net', 'refund_ignore', 'refund_standalone', 'cross_dedup', 'cross_dedup_restore',
+  'internal_transfer', 'internal_transfer_restore',
   'family_ignore', 'reclassify', 'delete', 'batch_delete',
 ]
 

@@ -371,6 +371,20 @@ const DICT: Record<string, Partial<Record<Lang, string>>> = {
   "✅ 已删除账单「{name}」及其 {n} 条流水": { en: "✅ Bill \"{name}\" and its {n} entries deleted" },
   "入库 {n} 笔": { en: "Imported {n}" },
   "重复 {n} 笔": { en: "Duplicates {n}" },
+  "重新配对内部转账": { en: "Re-match internal transfers" },
+  "用家庭名单和金额时间配对内部转账，修正渠道型对方户名": { en: "Match internal transfers by family list, amount and time; fix channel-style counterparty names" },
+  "配对中...": { en: "Matching..." },
+  "内部转账配对完成：匹配 {n} 笔，归一 {m} 笔，¥{amount} 不再计入收支": { en: "Internal transfers matched: {n} pairs, {m} normalized, ¥{amount} excluded from totals" },
+  "没有新的内部转账需要配对": { en: "No new internal transfers to match" },
+  "内部转账配对失败，请稍后重试": { en: "Internal transfer matching failed. Please retry later." },
+  "内部转账": { en: "Internal transfer" },
+  "撤销内部转账归一，恢复银行原始对方户名与方向": { en: "Undo internal transfer normalization and restore the original counterparty and direction" },
+  "已撤销内部转账归一": { en: "Internal transfer normalization undone" },
+  "内部转账归一": { en: "Internal transfer normalized" },
+  "撤销内部转账归一": { en: "Undo internal transfer normalization" },
+  "撤销归一": { en: "Undo normalization" },
+  "内部转账归一：与对面家庭成员流水配对，渠道对方名已替换": { en: "Internal transfer normalized: matched with the family member's opposite entry; channel name replaced" },
+  "确定撤销这笔内部转账归一？对方户名和方向会恢复，可能重新计入收支。": { en: "Undo this internal transfer normalization? The original counterparty and direction return and may count again." },
 }
 
 function readLang(): Lang {

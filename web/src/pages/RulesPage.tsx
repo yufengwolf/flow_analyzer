@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Plus, Minus, Home, RefreshCw, Pencil, Trash2, Download, Upload, Database, ChevronDown, ChevronRight, FileText, User } from 'lucide-react'
+import { Plus, Minus, Home, RefreshCw, Pencil, Trash2, Download, Upload, Database, ChevronDown, ChevronRight, FileText, User, ArrowLeftRight } from 'lucide-react'
 import {
   listKeywords, addKeyword, deleteKeyword,
   listFamilyAccounts, addFamilyAccount, deleteFamilyAccount,
@@ -19,6 +19,7 @@ import {
   isWeakKeyword, stripWeakKeyword, WEAK_PREFIX,
 } from '@/core/classify'
 import { RESERVED_SECONDARY } from '@/core/constants'
+import { reconcileInternalTransfers } from '@/core/internalTransfer'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
 
@@ -58,6 +59,8 @@ export default function RulesPage() {
   const [snapshotMsg, setSnapshotMsg] = useState<string | null>(null)
   const [snapshotErrors, setSnapshotErrors] = useState<string[]>([])
   const [restoring, setRestoring] = useState(false)
+  const [transferMsg, setTransferMsg] = useState<string | null>(null)
+  const [runningTransfer, setRunningTransfer] = useState(false)
 
   const refresh = async () => {
     const [c, k, f] = await Promise.all([listCategories(), listKeywords(), listFamilyAccounts()])
@@ -83,6 +86,25 @@ export default function RulesPage() {
       })
     } catch {}
     return c
+  }
+
+  const doMatchTransfers = async () => {
+    if (runningTransfer) return
+    setRunningTransfer(true)
+    setTransferMsg(null)
+    try {
+      const r = await reconcileInternalTransfers()
+      setTransferMsg(r.matched
+        ? t('内部转账配对完成：匹配 {n} 笔，归一 {m} 笔，¥{amount} 不再计入收支', {
+            n: r.matched, m: r.normalized, amount: r.totalAmount.toFixed(2),
+          })
+        : t('没有新的内部转账需要配对'))
+      await refresh()
+    } catch {
+      setTransferMsg(t('内部转账配对失败，请稍后重试'))
+    } finally {
+      setRunningTransfer(false)
+    }
   }
 
   useEffect(() => { refresh() }, [])
@@ -608,7 +630,13 @@ export default function RulesPage() {
               }}
             />
           </label>
+          <button className="btn" onClick={() => void doMatchTransfers()} disabled={runningTransfer} title={t('用家庭名单和金额时间配对内部转账，修正渠道型对方户名')}>
+            <ArrowLeftRight size={14} /> {runningTransfer ? t('配对中...') : t('重新配对内部转账')}
+          </button>
         </div>
+        {transferMsg && (
+          <div className="mt-3 p-2.5 rounded-md border border-accent/40 bg-accent/10 text-sm">{transferMsg}</div>
+        )}
         {snapshotMsg && (
           <div className="mt-3 p-2.5 rounded-md border border-accent/40 bg-accent/10 text-sm">{snapshotMsg}</div>
         )}

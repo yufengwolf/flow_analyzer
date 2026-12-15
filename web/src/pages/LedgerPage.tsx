@@ -8,6 +8,7 @@ import {
 } from '@/core/ledger'
 import { markEntry, markEntries, restoreEntry } from '@/core/audit'
 import { crossDedupeMetaOf, restoreCrossDedup } from '@/core/crossDedupe'
+import { internalTransferMetaOf, restoreInternalTransfer } from '@/core/internalTransfer'
 import { sourceLabel } from '@/core/parsers/registry'
 import type { LedgerEntry } from '@/core/types'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
@@ -250,14 +251,21 @@ export default function LedgerPage() {
   const dimHeader = dimOptions.find(x => x.value === viewDim)?.label ?? t('对方账户')
   const showCounterpartyCol = viewDim !== 'counterparty'
   const showCategoryCol = viewDim !== 'category'
+  const showOwnerCol = viewDim !== 'owner'
 
   const renderEntryNote = (r: LedgerEntry) => {
     const manual = getManualMark(r)
     const refundMark = getModifyMark(r)
     const dedupMark = crossDedupeMetaOf(r)
+    const transferMark = internalTransferMetaOf(r)
     if (manual) {
       return <td className="text-xs truncate max-w-[190px] text-amber" title={t(manual.reason) || ''}>
         {t('手动')}·{t(formatDirection(manual.direction))}
+      </td>
+    }
+    if (transferMark) {
+      return <td className="text-xs truncate max-w-[190px] text-blue" title={t('内部转账归一：与对面家庭成员流水配对，渠道对方名已替换')}>
+        {t('内部转账')}·{transferMark.familyName}
       </td>
     }
     if (dedupMark && !dedupMark.restored) {
@@ -274,12 +282,22 @@ export default function LedgerPage() {
   const renderEntryActions = (r: LedgerEntry) => {
     const manual = getManualMark(r)
     const dedupMark = crossDedupeMetaOf(r)
+    const transferMark = internalTransferMetaOf(r)
     return (
       <td className="text-right">
         <div className="flex justify-end gap-2">
           {manual ? (
             <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销标记为处理前方向')} onClick={async () => { await restoreEntry(r.id); setMsg(t('已撤销人工标记')); await reloadKeepingExpanded() }}>
               <Undo2 size={13} />{t('撤销')}
+            </button>
+          ) : transferMark ? (
+            <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销内部转账归一，恢复银行原始对方户名与方向')} onClick={async () => {
+              if (!confirm(t('确定撤销这笔内部转账归一？对方户名和方向会恢复，可能重新计入收支。'))) return
+              await restoreInternalTransfer(r.id)
+              setMsg(t('已撤销内部转账归一'))
+              await reloadKeepingExpanded()
+            }}>
+              <Undo2 size={13} />{t('撤销归一')}
             </button>
           ) : dedupMark && !dedupMark.restored ? (
             <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销跨平台去重，恢复银行原始交易')} onClick={async () => { await restoreCrossDedup(r.id); setMsg(t('已撤销去重，恢复原始交易')); await reloadKeepingExpanded() }}>
@@ -443,6 +461,7 @@ export default function LedgerPage() {
                   />
                 </th>
                 <th className="w-[160px]">{t("对方账户")}</th>
+                <th className="w-[96px]">{t("归属人")}</th>
                 <th className="w-[150px]">{t("最后交易")}</th>
                 <th className="w-[200px]">{t("平台 / 说明")}</th>
                 <th className="w-[96px] text-right">{t("收入")}</th>
@@ -461,6 +480,7 @@ export default function LedgerPage() {
                     <input type="checkbox" checked={selectedIds.has(r.id)} onChange={() => toggleSelect(r.id)} />
                   </td>
                   <td className="font-medium">{r.counterparty || '(未知)'}</td>
+                  <td className="text-muted truncate max-w-[96px]" title={r.owner}>{r.owner || '-'}</td>
                   <td className="text-muted">{formatDateTime(r.occurred_at)}</td>
                   <td className="text-muted truncate max-w-[260px]" title={r.description}>
                     <span className="text-blue mr-1">[{sourceLabel(r.source)}]</span>
@@ -488,6 +508,7 @@ export default function LedgerPage() {
                 <th className="w-[36px]"></th>
                 <th className="w-[120px]">{dimHeader}</th>
                 {showCounterpartyCol && <th className="w-[180px]">{t("对方账户")}</th>}
+                {showOwnerCol && <th className="w-[96px]">{t("归属人")}</th>}
                 <th className="w-[140px]">{t("最后交易")}</th>
                 <th className="w-[180px]">{t("平台 / 说明")}</th>
                 <th className="w-[96px] text-right">{t("收入")}</th>
@@ -521,6 +542,7 @@ export default function LedgerPage() {
                           {g.counterparties > 1 && <span className="ml-1">({t('{n} 位对方', { n: g.counterparties })})</span>}
                         </td>
                       )}
+                      {showOwnerCol && <td className="text-xs text-muted truncate max-w-[96px]" title={g.owner}>{g.owner || '-'}</td>}
                       <td className="text-xs text-muted">{formatDateTime(g.last_time)}</td>
                       <td className="text-xs">{allSourceLabels(g.sources || g.source)}</td>
                       <td className="text-right font-mono text-accent">
@@ -552,6 +574,7 @@ export default function LedgerPage() {
                         </td>
                         <td className="pl-6 text-muted">{entryDimKey(viewDim, r) || '(未知)'}</td>
                         {showCounterpartyCol && <td className="font-medium text-muted">{r.counterparty || '(未知)'}</td>}
+                        {showOwnerCol && <td className="text-muted truncate max-w-[96px]" title={r.owner}>{r.owner || '-'}</td>}
                         <td className="text-muted">{formatDateTime(r.occurred_at)}</td>
                         <td className="text-muted truncate max-w-[260px]" title={r.description}>
                           <span className="text-blue mr-1">[{sourceLabel(r.source)}]</span>

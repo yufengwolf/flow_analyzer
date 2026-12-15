@@ -7,6 +7,7 @@ import {
   type ChangeRecord, type ChangeGroup,
 } from '@/core/audit'
 import { restoreCrossDedup } from '@/core/crossDedupe'
+import { restoreInternalTransfer } from '@/core/internalTransfer'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
 
@@ -14,6 +15,7 @@ const ACTIONS = [
   'manual_ignore', 'manual_transfer', 'manual_expense', 'manual_income', 'manual_restore',
   'refund_net', 'refund_ignore', 'refund_standalone',
   'cross_dedup', 'cross_dedup_restore',
+  'internal_transfer', 'internal_transfer_restore',
   'family_ignore', 'reclassify', 'delete', 'batch_delete',
 ]
 
@@ -28,6 +30,8 @@ const ACTION_LABEL: Record<string, string> = {
   refund_standalone: '独立退款待配对',
   cross_dedup: '跨平台重复去重',
   cross_dedup_restore: '撤销去重',
+  internal_transfer: '内部转账归一',
+  internal_transfer_restore: '撤销内部转账归一',
   family_ignore: '家庭内部往来忽略',
   reclassify: '重分类',
   delete: '删除流水',
@@ -39,6 +43,7 @@ const ACTION_TONE: Record<string, string> = {
   manual_income: 'text-accent', manual_restore: 'text-accent',
   refund_net: 'text-accent2', refund_ignore: 'text-muted', refund_standalone: 'text-amber',
   cross_dedup: 'text-blue', cross_dedup_restore: 'text-accent',
+  internal_transfer: 'text-blue', internal_transfer_restore: 'text-accent',
   family_ignore: 'text-amber', reclassify: 'text-blue', delete: 'text-accent2', batch_delete: 'text-accent2',
 }
 
@@ -106,6 +111,10 @@ export default function AuditPage() {
       if (!confirm(t('确定撤销这笔跨平台去重？银行扣款会恢复为支出，可能再次计入报表。'))) return
       await restoreCrossDedup(id)
       setMsg(t('已撤销去重，恢复原始交易'))
+    } else if (action === 'internal_transfer') {
+      if (!confirm(t('确定撤销这笔内部转账归一？对方户名和方向会恢复，可能重新计入收支。'))) return
+      await restoreInternalTransfer(id)
+      setMsg(t('已撤销内部转账归一'))
     } else {
       if (!confirm(t('确定撤销这笔流水的人工标记？处理记录会保留。'))) return
       await restoreEntry(id)
@@ -152,12 +161,13 @@ export default function AuditPage() {
 
       {msg && <div className="card mb-4 text-sm text-accent">{msg}</div>}
 
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4 mb-6">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
         <div className="card"><div className="text-muted text-xs mb-1">{t('全部处理')}</div><div className="text-2xl font-bold">{[...counts.values()].reduce((n, c) => n + c, 0)}</div></div>
         <div className="card"><div className="text-muted text-xs mb-1">{t('人工标记')}</div><div className="text-2xl font-bold text-amber">{manualCount}</div></div>
         <div className="card"><div className="text-muted text-xs mb-1">{t('退款处理')}</div><div className="text-2xl font-bold text-accent2">{refundCount}</div></div>
         <div className="card"><div className="text-muted text-xs mb-1">{t('跨平台去重')}</div><div className="text-2xl font-bold text-blue">{counts.get('cross_dedup') ?? 0}</div></div>
         <div className="card"><div className="text-muted text-xs mb-1">{t('家庭内部往来忽略')}</div><div className="text-2xl font-bold text-blue">{counts.get('family_ignore') ?? 0}</div></div>
+        <div className="card"><div className="text-muted text-xs mb-1">{t('内部转账归一')}</div><div className="text-2xl font-bold text-blue">{counts.get('internal_transfer') ?? 0}</div></div>
       </div>
 
       <div className="card mb-4">
@@ -228,7 +238,7 @@ export default function AuditPage() {
                                 row={r}
                                 showCounterparty={false}
                                 isOpen={openedLogs.has(r.id)}
-                                canRestore={(r.action.startsWith('manual_') && r.action !== 'manual_restore' || r.action === 'cross_dedup') && r.entry_id != null}
+                                canRestore={(r.action.startsWith('manual_') && r.action !== 'manual_restore' || r.action === 'cross_dedup' || r.action === 'internal_transfer') && r.entry_id != null}
                                 onToggle={() => toggleLog(r.id)}
                                 onRestore={() => doRestore(r.entry_id, g.counterparty, r.action)}
                                 onLocate={() => navigate(`/ledger?entry=${r.entry_id}`)}
