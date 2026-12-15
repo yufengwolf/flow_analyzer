@@ -130,22 +130,21 @@ try {
     const num = s => Number(String(s || '').replace(/[^0-9.-]/g, '')) || 0;
     const heads = [...document.querySelectorAll('thead th')].map(x => x.textContent.trim());
     const idx = name => heads.findIndex(h => h.includes(name));
-    const iCp = idx('对方账户'), iIncome = idx('收入'), iExpense = idx('支出'), iTransfer = idx('转账'), iCount = idx('笔数');
+    const iCp = idx('对方账户'), iIncome = idx('收入'), iExpense = idx('支出'), iCount = idx('笔数');
     return [...document.querySelectorAll('tbody tr[data-group]')].map(tr => {
       const c = [...tr.querySelectorAll('td')].map(x => x.textContent.trim());
       return {
         key: tr.getAttribute('data-group'), label: c[1],
-        cp: iCp > 0 ? c[iCp] : '', income: num(c[iIncome]), expense: num(c[iExpense]),
-        transfer: num(c[iTransfer]), count: num(c[iCount]),
+        cp: iCp > 0 ? c[iCp] : '', income: num(c[iIncome]), expense: num(c[iExpense]), count: num(c[iCount]),
       };
     });
   })()`)
   const assertTotals = (rows, expected, label) => {
     const sum = rows.reduce((a, r) => ({
-      income: a.income + r.income, expense: a.expense + r.expense, transfer: a.transfer + r.transfer, count: a.count + r.count,
-    }), { income: 0, expense: 0, transfer: 0, count: 0 })
+      income: a.income + r.income, expense: a.expense + r.expense, count: a.count + r.count,
+    }), { income: 0, expense: 0, count: 0 })
     assert.equal(rows.length, expected.groups, `${label} 分组数应为 ${expected.groups}`)
-    for (const k of ['income', 'expense', 'transfer', 'count']) {
+    for (const k of ['income', 'expense', 'count']) {
       assert.ok(Math.abs(sum[k] - expected[k]) < 0.01, `${label} ${k} 应为 ${expected[k]}，实际 ${sum[k]}`)
     }
   }
@@ -171,23 +170,26 @@ try {
   await navigate('/ledger')
   assert.ok(await waitFor('document.querySelectorAll("tbody tr[data-group]").length > 0'), '流水页未加载')
 
-  const expected = { income: 500, expense: 450, transfer: 50, count: 8 }
-  const dimHeaders = { counterparty: '对方账户', year: '年', month: '月', source: '平台', category: '分类', owner: '归属人' }
+  const expected = { income: 500, expense: 450, count: 8 }
+  const dimHeaders = { counterparty: '对方账户', year: '年', month: '月', category: '分类', owner: '归属人' }
   const cases = [
-    ['counterparty', 6], ['year', 2], ['month', 3],
-    ['source', 3], ['category', 4], ['owner', 2],
+    ['counterparty', 6], ['year', 2], ['month', 3], ['category', 4], ['owner', 2],
   ]
   const results = []
   for (const [dim, groups] of cases) {
     await setDim(dim)
     const heads = await readHeaders()
+    assert.ok(!heads.some(h => h.includes('转账')), `${dim} 表格不应显示转账列`)
     if (dim === 'counterparty') {
-      assert.ok(heads[1].includes(dimHeaders[dim]), '对方账户维度首列应为对方账户')
+      assert.ok(heads[1].includes('对方账户'), '对方账户维度首列应为对方账户')
       assert.ok(heads[2].includes('最后交易'), '对方账户维度无需重复显示对方账户列')
     } else {
       assert.ok(heads[1].includes(dimHeaders[dim]), `${dim} 维度首列应为 ${dimHeaders[dim]}`)
       assert.ok(heads[2].includes('对方账户'), `${dim} 维度第二列应显示对方账户`)
       assert.ok(heads[3].includes('最后交易'), `${dim} 维度时间列应排在对方账户之后`)
+      if (dim === 'category') {
+        assert.equal(heads.filter(h => h === '分类').length, 1, '分类维度不应重复显示分类列')
+      }
     }
     const rows = await readGroups()
     assertTotals(rows, { ...expected, groups }, dim)
@@ -214,20 +216,26 @@ try {
   assert.ok(await waitFor('document.querySelectorAll("tbody tr[data-entry-id]").length === 8'), '明细分页未显示 8 笔')
   const detail = await evaluate(`(() => {
     const num = s => Number(String(s || '').replace(/[^0-9.-]/g, '')) || 0;
+    const heads = [...document.querySelectorAll('thead th')].map(x => x.textContent.trim());
+    const idx = name => heads.findIndex(h => h.includes(name));
     const rows = [...document.querySelectorAll('tbody tr[data-entry-id]')].map(tr => {
       const c = [...tr.querySelectorAll('td')].map(x => x.textContent.trim());
-      return { time: c[2], cp: c[1], dir: c[5], amount: num(c[6]) };
+      return {
+        time: c[idx('最后交易')], cp: c[idx('对方账户')], dir: c[idx('平台 / 说明')],
+        income: num(c[idx('收入')]), expense: num(c[idx('支出')]),
+      };
     });
-    return { rows, first: rows[0]?.time || '' };
+    return { heads, rows, first: rows[0]?.time || '' };
   })()`)
+  assert.ok(!detail.heads.some(h => h.includes('转账')), '明细表格不应显示转账列')
   assert.ok(detail.first.includes('2026-02-10'), `明细默认应按时间倒序，实际首行 ${detail.first}`)
   const sum = detail.rows.reduce((a, r) => {
-    if (r.dir.includes('收入')) a.income += r.amount
-    else if (r.dir.includes('转账')) a.transfer += r.amount
-    else a.expense += r.amount
+    if (r.dir.includes('转账')) return a
+    if (r.dir.includes('收入')) a.income += r.income
+    else a.expense += r.expense
     return a
-  }, { income: 0, expense: 0, transfer: 0 })
-  assert.deepEqual(sum, { income: 500, expense: 450, transfer: 50 }, '明细汇总与聚合维度不一致')
+  }, { income: 0, expense: 0 })
+  assert.deepEqual(sum, { income: 500, expense: 450 }, '明细汇总与聚合维度不一致')
   const ledgerShot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
   fs.writeFileSync(path.join(TMP, 'ledger-detail.png'), Buffer.from(ledgerShot.result.data, 'base64'))
 
@@ -238,6 +246,8 @@ try {
   // 从处理记录深链进入后，切换维度仍按当前维度定位并展开
   await navigate('/ledger?entry=4')
   assert.ok(await waitFor('!!document.querySelector("[data-entry-id=\\"4\\"]")'), '深链未定位到默认维度分组')
+  const cpShot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+  fs.writeFileSync(path.join(TMP, 'ledger-counterparty-expanded.png'), Buffer.from(cpShot.result.data, 'base64'))
   await setDim('year')
   assert.ok(await waitFor('!!document.querySelector("tr[data-group=\\"year:2026\\"]")'), '深链切换年度后未找到 2026 分组')
   assert.ok(await waitFor('!!document.querySelector("[data-entry-id=\\"4\\"]")'), '深链切换年度后未展开定位流水')
@@ -268,7 +278,7 @@ try {
   const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
   fs.writeFileSync(path.join(TMP, 'ledger-views.png'), Buffer.from(shot.result.data, 'base64'))
   console.log('Ledger views browser check passed:', results.join(' '), '| report ¥500.00 / ¥450.00 / ¥50.00')
-  console.log('Screenshots:', path.join(TMP, 'ledger-detail.png'), path.join(TMP, 'ledger-year-expanded.png'), path.join(TMP, 'ledger-views.png'))
+  console.log('Screenshots:', path.join(TMP, 'ledger-detail.png'), path.join(TMP, 'ledger-counterparty-expanded.png'), path.join(TMP, 'ledger-year-expanded.png'), path.join(TMP, 'ledger-views.png'))
 } finally {
   if (ws) ws.close()
   chrome.kill('SIGKILL')

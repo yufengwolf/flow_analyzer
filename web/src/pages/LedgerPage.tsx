@@ -251,13 +251,13 @@ export default function LedgerPage() {
     { value: 'counterparty', label: t('对方账户') },
     { value: 'year', label: t('年') },
     { value: 'month', label: t('月') },
-    { value: 'source', label: t('平台') },
     { value: 'category', label: t('分类') },
     { value: 'owner', label: t('归属人') },
     { value: 'none', label: t('不聚合（明细）') },
   ]
   const dimHeader = dimOptions.find(x => x.value === viewDim)?.label ?? t('对方账户')
   const showCounterpartyCol = viewDim !== 'counterparty'
+  const showCategoryCol = viewDim !== 'category'
 
   const renderEntryNote = (r: LedgerEntry) => {
     const manual = getManualMark(r)
@@ -451,35 +451,40 @@ export default function LedgerPage() {
                   />
                 </th>
                 <th className="w-[160px]">{t("对方账户")}</th>
-                <th className="w-[150px]">{t("交易时间")}</th>
-                <th className="w-[80px]">{t("平台")}</th>
-                <th>{t("说明")}</th>
-                <th className="w-[80px]">{t("方向")}</th>
-                <th className="w-[100px] text-right">{t("金额")}</th>
+                <th className="w-[150px]">{t("最后交易")}</th>
+                <th className="w-[200px]">{t("平台 / 说明")}</th>
+                <th className="w-[96px] text-right">{t("收入")}</th>
+                <th className="w-[96px] text-right">{t("支出")}</th>
                 <th className="w-[110px]">{t("分类")}</th>
-                <th className="w-[90px]">{t("归属人")}</th>
                 <th className="w-[190px]">{t("备注")}</th>
                 <th className="w-[130px] text-right">{t("操作")}</th>
               </tr>
             </thead>
             <tbody>
-              {entries.map(r => (
+              {entries.map(r => {
+                const amount = formatAmount(r.amount)
+                return (
                 <tr key={r.id} data-entry-id={r.id} className="text-xs">
                   <td>
                     <input type="checkbox" checked={selectedIds.has(r.id)} onChange={() => toggleSelect(r.id)} />
                   </td>
                   <td className="font-medium">{r.counterparty || '(未知)'}</td>
                   <td className="text-muted">{formatDateTime(r.occurred_at)}</td>
-                  <td className="text-xs">{sourceLabel(r.source)}</td>
-                  <td className="text-muted truncate max-w-[260px]" title={r.description}>{r.description || r.raw_category}</td>
-                  <td className={directionColor(r.direction)}>{t(formatDirection(r.direction))}</td>
-                  <td className={`text-right font-mono ${directionColor(r.direction)}`}>{formatAmount(r.amount)}</td>
+                  <td className="text-muted truncate max-w-[260px]" title={r.description}>
+                    <span className="text-blue mr-1">[{sourceLabel(r.source)}]</span>
+                    <span className={`mr-1 ${directionColor(r.direction)}`}>{t(formatDirection(r.direction))}</span>
+                    {r.description || r.raw_category}
+                  </td>
+                  <td className="text-right font-mono text-accent">{r.direction === 'income' ? amount : '-'}</td>
+                  <td className={`text-right font-mono ${r.direction === 'expense' ? 'text-accent2' : 'text-muted'}`}>
+                    {r.direction === 'expense' || r.direction === 'refund' || r.direction === 'ignore' || r.direction === 'transfer' ? amount : '-'}
+                  </td>
                   <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category || '-'}</td>
-                  <td className="text-muted">{r.owner || '-'}</td>
                   {renderEntryNote(r)}
                   {renderEntryActions(r)}
                 </tr>
-              ))}
+                )
+              })}
             </tbody>
           </table>
         </div>
@@ -495,8 +500,7 @@ export default function LedgerPage() {
                 <th className="w-[180px]">{t("平台 / 说明")}</th>
                 <th className="w-[96px] text-right">{t("收入")}</th>
                 <th className="w-[96px] text-right">{t("支出")}</th>
-                <th className="w-[86px] text-right">{t("转账")}</th>
-                <th className="w-[100px]">{t("分类")}</th>
+                {showCategoryCol && <th className="w-[100px]">{t("分类")}</th>}
                 <th className="w-[210px]">{t("备注")}</th>
                 <th className="w-[60px] text-right">{t("笔数")}</th>
                 <th className="w-[130px] text-right">{t("操作")}</th>
@@ -533,10 +537,7 @@ export default function LedgerPage() {
                       <td className="text-right font-mono text-accent2">
                         {g.expense > 0 ? formatAmount(g.expense) : <span className="text-muted">-</span>}
                       </td>
-                      <td className="text-right font-mono text-muted">
-                        {g.transfer > 0 ? formatAmount(g.transfer) : '-'}
-                      </td>
-                      <td className="text-xs">{g.category || '-'}</td>
+                      {showCategoryCol && <td className="text-xs">{g.category || '-'}</td>}
                       <td className="text-xs">
                         {g.modified > 0
                           ? <span className="text-accent2" title={t("退款对账修改过的笔数")}>{t('已改 {n} 笔', { n: g.modified })}</span>
@@ -557,9 +558,9 @@ export default function LedgerPage() {
                             onClick={e => e.stopPropagation()}
                           />
                         </td>
-                        {showCounterpartyCol && <td className="pl-6 text-muted">{entryDimKey(viewDim, r)}</td>}
+                        <td className="pl-6 text-muted">{entryDimKey(viewDim, r) || '(未知)'}</td>
                         {showCounterpartyCol && <td className="font-medium text-muted">{r.counterparty || '(未知)'}</td>}
-                        <td className={showCounterpartyCol ? 'text-muted' : 'pl-6 text-muted'}>{formatDateTime(r.occurred_at)}</td>
+                        <td className="text-muted">{formatDateTime(r.occurred_at)}</td>
                         <td className="text-muted truncate max-w-[260px]" title={r.description}>
                           <span className="text-blue mr-1">[{sourceLabel(r.source)}]</span>
                           <span className={`mr-1 ${directionColor(r.direction)}`}>{t(formatDirection(r.direction))}</span>
@@ -567,10 +568,9 @@ export default function LedgerPage() {
                         </td>
                         <td className="text-right font-mono text-accent">{r.direction === 'income' ? amount : '-'}</td>
                         <td className={`text-right font-mono ${r.direction === 'expense' ? 'text-accent2' : 'text-muted'}`}>
-                          {r.direction === 'expense' || r.direction === 'refund' || r.direction === 'ignore' ? amount : '-'}
+                          {r.direction === 'expense' || r.direction === 'refund' || r.direction === 'ignore' || r.direction === 'transfer' ? amount : '-'}
                         </td>
-                        <td className="text-right font-mono text-muted">{r.direction === 'transfer' ? amount : '-'}</td>
-                        <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category}</td>
+                        {showCategoryCol && <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category}</td>}
                         {renderEntryNote(r)}
                         <td></td>
                         {renderEntryActions(r)}
