@@ -1,10 +1,10 @@
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { Fragment, useEffect, useState, useCallback, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import { ChevronDown, ChevronRight, Filter, Trash2, RefreshCw, Ban, Undo2, ArrowLeftRight } from 'lucide-react'
 import { useApp } from '@/store/app'
 import {
-  listGroups, listEntriesByGroup, listOwners, listCategories, listSources, deleteEntries,
-  getEntry, type GroupItem,
+  listGroups, listEntriesByDim, listEntriesPage, listOwners, listCategories, listSources, deleteEntries,
+  getEntry, type GroupItem, type GroupDim, type AggregateDim,
 } from '@/core/ledger'
 import { markEntry, markEntries, restoreEntry } from '@/core/audit'
 import { crossDedupeMetaOf, restoreCrossDedup } from '@/core/crossDedupe'
@@ -12,7 +12,15 @@ import type { LedgerEntry } from '@/core/types'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
 
-interface ExpandedGroup { counterparty: string; rows: LedgerEntry[] }
+interface ExpandedGroup { key: string; rows: LedgerEntry[] }
+
+const isAggregateDim = (dim: GroupDim): dim is AggregateDim => dim !== 'none'
+const groupKey = (dim: AggregateDim, key: string) => `${dim}:${key}`
+function entryDimKey(dim: AggregateDim, e: LedgerEntry): string {
+  if (dim === 'year') return String(e.occurred_at || '').slice(0, 4)
+  if (dim === 'month') return String(e.occurred_at || '').slice(0, 7)
+  return String((e as unknown as Record<string, unknown>)[dim] ?? '')
+}
 
 // 平台 source → 中文标签（兼容历史中文 source）
 function sourceLabel(src: string): string {
@@ -64,13 +72,16 @@ export default function LedgerPage() {
   const location = useLocation()
   const { owners, setOwners, ownerFilter, setOwnerFilter, dbReady } = useApp()
   const [groups, setGroups] = useState<GroupItem[]>([])
+  const [entries, setEntries] = useState<LedgerEntry[]>([])
   const [total, setTotal] = useState(0)
   const [expanded, setExpanded] = useState<ExpandedGroup[]>([])
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
+  const [selectingPage, setSelectingPage] = useState(false)
   const [msg, setMsg] = useState('')
-  const locatedRef = useRef<number | null>(null)
+  const locatedRef = useRef<string | null>(null)
 
   // filters
+  const [viewDim, setViewDim] = useState<GroupDim>('counterparty')
   const [direction, setDirection] = useState('')
   const [category, setCategory] = useState('')
   const [source, setSource] = useState('')
@@ -85,35 +96,50 @@ export default function LedgerPage() {
 
   const pageSize = 50
 
-  const loadGroups = useCallback(async () => {
+  const loadLedger = useCallback(async () => {
     const f = { owner: ownerFilter, direction, category, source, keyword }
-    const { groups: g, total: t } = await listGroups(f, sortBy, sortDir, page, pageSize)
-    setGroups(g)
-    setTotal(t)
     setExpanded([])
-  }, [ownerFilter, direction, category, source, keyword, sortBy, sortDir, page])
+    setSelectedIds(new Set())
+    if (viewDim === 'none') {
+      const { rows, total: n } = await listEntriesPage(f, sortBy, sortDir, page, pageSize)
+      setEntries(rows)
+      setGroups([])
+      setTotal(n)
+      return
+    }
+    const { groups: g, total: n } = await listGroups(f, sortBy, sortDir, page, pageSize, viewDim)
+    setGroups(g)
+    setEntries([])
+    setTotal(n)
+  }, [ownerFilter, direction, category, source, keyword, sortBy, sortDir, page, viewDim])
 
-  useEffect(() => { if (dbReady) loadGroups() }, [dbReady, loadGroups])
+  useEffect(() => { if (dbReady) loadLedger() }, [dbReady, loadLedger])
 
-  // 从「处理记录」点过来：自动展开对方分组并滚动定位到那笔流水
+  // 从「处理记录」点过来：按当前维度展开对应分组并滚动定位到那笔流水
   useEffect(() => {
-    const raw = new URLSearchParams(location.search).get('entry')
-    const id = Number(raw)
-    if (!id || locatedRef.current === id || !groups.length) return
+    const id = Number(new URLSearchParams(location.search).get('entry'))
+    const locateKey = `${viewDim}:${id}`
+    if (!id || locatedRef.current === locateKey || (!groups.length && !entries.length)) return
     ;(async () => {
-      const e = await getEntry(id)
-      if (!e) return
-      const g = groups.find(x => x.counterparty === e.counterparty)
-      if (!g) return
-      locatedRef.current = id
-      const rows = await listEntriesByGroup(g.counterparty, { owner: ownerFilter, direction, category, source, keyword })
-      setExpanded(prev => prev.some(x => x.counterparty === g.counterparty) ? prev : [...prev, { counterparty: g.counterparty, rows }])
-      setTimeout(() => {
-        const el = document.querySelector(`[data-entry-id="${id}"]`)
-        el?.scrollIntoView({ block: 'center' })
-      }, 200)
+      const f = { owner: ownerFilter, direction, category, source, keyword }
+      let hit = false
+      if (viewDim === 'none') {
+        hit = entries.some(r => r.id === id)
+      } else {
+        const e = await getEntry(id)
+        if (!e) return
+        const key = entryDimKey(viewDim, e)
+        if (!groups.some(g => String(g.key ?? '') === key)) return
+        const rows = await listEntriesByDim(viewDim, key, f)
+        const ek = groupKey(viewDim, key)
+        setExpanded(prev => prev.some(x => x.key === ek) ? prev : [...prev, { key: ek, rows }])
+        hit = true
+      }
+      if (!hit) return
+      locatedRef.current = locateKey
+      setTimeout(() => document.querySelector(`[data-entry-id="${id}"]`)?.scrollIntoView({ block: 'center' }), 200)
     })()
-  }, [location.search, groups, ownerFilter, direction, category, source, keyword])
+  }, [location.search, groups, entries, viewDim, ownerFilter, direction, category, source, keyword])
 
   useEffect(() => {
     listOwners().then(setOwners)
@@ -121,14 +147,27 @@ export default function LedgerPage() {
     listSources().then(setDynSources)
   }, [])
 
+  const changeDim = (next: GroupDim) => {
+    if (next === viewDim) return
+    setViewDim(next)
+    setPage(1)
+    setExpanded([])
+    setSelectedIds(new Set())
+    locatedRef.current = null
+  }
+
   const toggleGroup = async (g: GroupItem) => {
-    const idx = expanded.findIndex(e => e.counterparty === g.counterparty)
+    if (!isAggregateDim(viewDim)) return
+    const dim = viewDim
+    const key = String(g.key ?? '')
+    const ek = groupKey(dim, key)
+    const idx = expanded.findIndex(e => e.key === ek)
     if (idx >= 0) {
       setExpanded(expanded.filter((_, i) => i !== idx))
       return
     }
-    const rows = await listEntriesByGroup(g.counterparty, { owner: ownerFilter, direction, category, source, keyword })
-    setExpanded([...expanded, { counterparty: g.counterparty, rows }])
+    const rows = await listEntriesByDim(dim, key, { owner: ownerFilter, direction, category, source, keyword })
+    setExpanded([...expanded, { key: ek, rows }])
   }
 
   const toggleSelect = (id: number) => {
@@ -136,11 +175,31 @@ export default function LedgerPage() {
     next.has(id) ? next.delete(id) : next.add(id)
     setSelectedIds(next)
   }
-  const toggleSelectAllVisible = () => {
-    const all = new Set<number>()
-    for (const e of expanded) for (const r of e.rows) all.add(r.id)
-    const allChecked = [...all].every(id => selectedIds.has(id))
-    setSelectedIds(allChecked ? new Set() : all)
+  const toggleSelectDetailAll = () => {
+    const ids = entries.map(r => r.id)
+    const allChecked = ids.length > 0 && ids.every(id => selectedIds.has(id))
+    setSelectedIds(allChecked ? new Set() : new Set(ids))
+  }
+  const toggleSelectAllPage = async () => {
+    if (selectingPage) return
+    setSelectingPage(true)
+    try {
+      const f = { owner: ownerFilter, direction, category, source, keyword }
+      let ids: number[]
+      if (viewDim === 'none') {
+        ids = entries.map(r => r.id)
+      } else {
+        const sets = await Promise.all(
+          groups.map(g => listEntriesByDim(viewDim, String(g.key ?? ''), f)),
+        )
+        ids = [...new Set(sets.flat().map(r => r.id))]
+      }
+      if (!ids.length) return
+      const allChecked = ids.every(id => selectedIds.has(id))
+      setSelectedIds(allChecked ? new Set() : new Set(ids))
+    } finally {
+      setSelectingPage(false)
+    }
   }
 
   const doDelete = async () => {
@@ -148,17 +207,22 @@ export default function LedgerPage() {
     if (!confirm(`确定删除选中的 ${selectedIds.size} 条记录？此操作不可恢复。`)) return
     await deleteEntries([...selectedIds])
     setSelectedIds(new Set())
-    await loadGroups()
+    await loadLedger()
   }
 
-  // loadGroups 会清空展开态；标记后按原展开列表重新载入，用户能看到刚改的那笔
+  // loadLedger 会清空展开态；标记后按原展开列表重新载入，用户能看到刚改的那笔
   const reloadKeepingExpanded = async () => {
-    const reopen = expanded.map(e => e.counterparty)
-    await loadGroups()
+    if (!isAggregateDim(viewDim)) {
+      await loadLedger()
+      return
+    }
+    const dim = viewDim
+    const reopen = expanded.map(e => e.key.slice(dim.length + 1))
+    await loadLedger()
     if (!reopen.length) return
     const f = { owner: ownerFilter, direction, category, source, keyword }
-    const fresh = await Promise.all(reopen.map(cp => listEntriesByGroup(cp, f)))
-    setExpanded(reopen.map((counterparty, i) => ({ counterparty, rows: fresh[i] })))
+    const fresh = await Promise.all(reopen.map(key => listEntriesByDim(dim, key, f)))
+    setExpanded(reopen.map((key, i) => ({ key: groupKey(dim, key), rows: fresh[i] })))
   }
 
   const doMark = async (id: number, dir: 'ignore' | 'transfer' | 'expense' | 'income') => {
@@ -178,15 +242,81 @@ export default function LedgerPage() {
   }
 
   const totalPages = Math.ceil(total / pageSize)
+  const dimOptions: { value: GroupDim; label: string }[] = [
+    { value: 'counterparty', label: t('对方账户') },
+    { value: 'year', label: t('年') },
+    { value: 'month', label: t('月') },
+    { value: 'source', label: t('平台') },
+    { value: 'category', label: t('分类') },
+    { value: 'owner', label: t('归属人') },
+    { value: 'none', label: t('不聚合（明细）') },
+  ]
+  const dimHeader = dimOptions.find(x => x.value === viewDim)?.label ?? t('对方账户')
+
+  const renderEntryNote = (r: LedgerEntry) => {
+    const manual = getManualMark(r)
+    const refundMark = getModifyMark(r)
+    const dedupMark = crossDedupeMetaOf(r)
+    if (manual) {
+      return <td className="text-xs truncate max-w-[190px] text-amber" title={t(manual.reason) || ''}>
+        {t('手动')}·{t(formatDirection(manual.direction))}
+      </td>
+    }
+    if (dedupMark && !dedupMark.restored) {
+      return <td className="text-xs truncate max-w-[190px] text-blue" title={t('与平台账单重复，已忽略银行扣款')}>
+        {t('跨平台去重')}·{dedupMark.platform}
+      </td>
+    }
+    if (refundMark) {
+      return <td className={`text-xs truncate max-w-[190px] ${refundMark.kind === 'net' ? 'text-accent2' : 'text-muted'}`} title={refundMark.full}>{refundMark.text}</td>
+    }
+    return <td></td>
+  }
+
+  const renderEntryActions = (r: LedgerEntry) => {
+    const manual = getManualMark(r)
+    const dedupMark = crossDedupeMetaOf(r)
+    return (
+      <td className="text-right">
+        <div className="flex justify-end gap-2">
+          {manual ? (
+            <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销标记为处理前方向')} onClick={async () => { await restoreEntry(r.id); setMsg(t('已撤销人工标记')); await reloadKeepingExpanded() }}>
+              <Undo2 size={13} />{t('撤销')}
+            </button>
+          ) : dedupMark && !dedupMark.restored ? (
+            <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销跨平台去重，恢复银行原始交易')} onClick={async () => { await restoreCrossDedup(r.id); setMsg(t('已撤销去重，恢复原始交易')); await reloadKeepingExpanded() }}>
+              <Undo2 size={13} />{t('撤销去重')}
+            </button>
+          ) : (
+            <>
+              {r.direction !== 'ignore' && (
+                <button className="text-amber hover:underline flex items-center gap-1" title={t('标记为忽略，不计入收支')} onClick={() => doMark(r.id, 'ignore')}>
+                  <Ban size={13} />{t('忽略')}
+                </button>
+              )}
+              {r.direction !== 'transfer' && r.direction !== 'ignore' && (
+                <button className="text-blue hover:underline flex items-center gap-1" title={t('标记为内部转账，不计入收支')} onClick={() => doMark(r.id, 'transfer')}>
+                  <ArrowLeftRight size={13} />{t('转账')}
+                </button>
+              )}
+              {r.direction === 'ignore' && (
+                <button className="text-accent hover:underline" title={t('恢复为支出')} onClick={() => doMark(r.id, 'expense')}>{t('恢复')}</button>
+              )}
+            </>
+          )}
+        </div>
+      </td>
+    )
+  }
 
   return (
-    <div className="px-[5%] py-6">
+    <div className="px-[5%] py-6" data-testid="ledger-view" data-dim={viewDim}>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
         <div className="min-w-0">
           <h1 className="text-2xl font-bold">{t("📋 流水")}</h1>
-          <div className="text-xs text-muted mt-1">{t("展开对方后可逐笔标记；所有标记都会写入处理记录。")}</div>
+          <div className="text-xs text-muted mt-1">{t("按分组展开逐笔查看；所有标记都会写入处理记录。")}</div>
         </div>
-        <button className="btn self-start whitespace-nowrap" onClick={loadGroups} title={t("刷新")}>
+        <button className="btn self-start whitespace-nowrap" onClick={loadLedger} title={t("刷新")}>
           <RefreshCw size={14} /> {t("刷新")}
         </button>
       </div>
@@ -194,7 +324,13 @@ export default function LedgerPage() {
 
       {/* 筛选栏 */}
       <div className="card mb-4">
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 items-end">
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-3 items-end">
+          <div>
+            <label className="text-xs text-muted block mb-1">{t("分组方式")}</label>
+            <select value={viewDim} onChange={e => changeDim(e.target.value as GroupDim)} className="w-full">
+              {dimOptions.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </select>
+          </div>
           <div>
             <label className="text-xs text-muted block mb-1">{t("归属人")}</label>
             <select value={ownerFilter} onChange={e => { setOwnerFilter(e.target.value); setPage(1) }} className="w-full">
@@ -257,10 +393,12 @@ export default function LedgerPage() {
       </div>
 
       {/* 操作栏 */}
-      {(selectedIds.size > 0 || groups.length > 0) && (
+      {(selectedIds.size > 0 || groups.length > 0 || entries.length > 0) && (
         <div className="flex items-center justify-between mb-3">
           <div className="text-sm text-muted">
-            {t("共 {total} 个对方 · 当前页 {page} 个", { total, page: groups.length })}
+            {viewDim === 'none'
+              ? t("共 {total} 笔 · 当前页 {page} 笔", { total, page: entries.length })
+              : t("共 {total} 组 · 当前页 {page} 组", { total, page: groups.length })}
             {selectedIds.size > 0 && <span className="ml-3 text-accent">{t("已选 {count} 条", { count: selectedIds.size })}</span>}
           </div>
           <div className="flex gap-2">
@@ -277,8 +415,8 @@ export default function LedgerPage() {
                 </button>
               </>
             )}
-            <button className="btn" onClick={toggleSelectAllVisible} disabled={expanded.length === 0}>
-              {t("全选展开行")}
+            <button className="btn" onClick={toggleSelectAllPage} disabled={total === 0 || selectingPage}>
+              {selectingPage ? t("读取中…") : t("全选本页")}
             </button>
           </div>
         </div>
@@ -292,136 +430,153 @@ export default function LedgerPage() {
         </div>
       )}
 
-      {/* 对方分组表 */}
-      <div className="table-scroll border border-rule rounded-md">
-        <table>
-          <thead>
-            <tr>
-              <th className="w-[36px]"></th>
-              <th>{t("对方账户")}</th>
-              <th className="w-[110px]">{t("最后交易")}</th>
-              <th className="w-[80px]">{t("平台")}</th>
-              <th className="w-[96px] text-right">{t("收入")}</th>
-              <th className="w-[96px] text-right">{t("支出")}</th>
-              <th className="w-[86px] text-right">{t("转账")}</th>
-              <th className="w-[100px]">{t("分类")}</th>
-              <th className="w-[210px]">{t("备注")}</th>
-              <th className="w-[60px] text-right">{t("笔数")}</th>
-              <th className="w-[130px] text-right">{t("操作")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {groups.map(g => {
-              const expandedGroup = expanded.find(e => e.counterparty === g.counterparty)
-              return (
-                <>
-                  <tr
-                    key={g.counterparty}
-                    className="cursor-pointer hover:bg-bg3/60"
-                    onClick={() => toggleGroup(g)}
-                  >
-                    <td>
-                      {expandedGroup ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-                    </td>
-                    <td className="font-medium">{g.counterparty || '(未知)'}</td>
-                    <td className="text-xs text-muted">{formatDateTime(g.last_time)}</td>
-                    <td className="text-xs">{allSourceLabels(g.sources || g.source)}</td>
-                    <td className="text-right font-mono text-accent">
-                      {g.income > 0 ? formatAmount(g.income) : <span className="text-muted">-</span>}
-                    </td>
-                    <td className="text-right font-mono text-accent2">
-                      {g.expense > 0 ? formatAmount(g.expense) : <span className="text-muted">-</span>}
-                    </td>
-                    <td className="text-right font-mono text-muted">
-                      {g.transfer > 0 ? formatAmount(g.transfer) : '-'}
-                    </td>
-                    <td className="text-xs">{g.category || '-'}</td>
-                    <td className="text-xs">
-                      {g.modified > 0
-                        ? <span className="text-accent2" title={t("退款对账修改过的笔数")}>已改 {g.modified}</span>
-                        : <span className="text-muted">-</span>}
-                    </td>
-                    <td className="text-right font-mono text-sm">{g.count}</td>
-                    <td></td>
-                  </tr>
-                  {expandedGroup && expandedGroup.rows.map(r => {
-                    const manual = getManualMark(r)
-                    const refundMark = getModifyMark(r)
-                    const dedupMark = crossDedupeMetaOf(r)
-                    return (
-                    <tr key={r.id} data-entry-id={r.id} className="bg-bg3/30 text-xs">
-                      <td onClick={e => e.stopPropagation()}>
-                        <input
-                          type="checkbox"
-                          checked={selectedIds.has(r.id)}
-                          onChange={() => toggleSelect(r.id)}
-                          onClick={e => e.stopPropagation()}
-                        />
+      {/* 流水表：明细 / 聚合 */}
+      {viewDim === 'none' ? (
+        <div className="table-scroll border border-rule rounded-md">
+          <table>
+            <thead>
+              <tr>
+                <th className="w-[36px]">
+                  <input
+                    type="checkbox"
+                    checked={entries.length > 0 && entries.every(r => selectedIds.has(r.id))}
+                    onChange={toggleSelectDetailAll}
+                    title={t('全选本页')}
+                  />
+                </th>
+                <th className="w-[150px]">{t("交易时间")}</th>
+                <th className="w-[80px]">{t("平台")}</th>
+                <th className="w-[160px]">{t("对方账户")}</th>
+                <th>{t("说明")}</th>
+                <th className="w-[80px]">{t("方向")}</th>
+                <th className="w-[100px] text-right">{t("金额")}</th>
+                <th className="w-[110px]">{t("分类")}</th>
+                <th className="w-[90px]">{t("归属人")}</th>
+                <th className="w-[190px]">{t("备注")}</th>
+                <th className="w-[130px] text-right">{t("操作")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries.map(r => (
+                <tr key={r.id} data-entry-id={r.id} className="text-xs">
+                  <td>
+                    <input type="checkbox" checked={selectedIds.has(r.id)} onChange={() => toggleSelect(r.id)} />
+                  </td>
+                  <td className="text-muted">{formatDateTime(r.occurred_at)}</td>
+                  <td className="text-xs">{sourceLabel(r.source)}</td>
+                  <td className="font-medium">{r.counterparty || '(未知)'}</td>
+                  <td className="text-muted truncate max-w-[260px]" title={r.description}>{r.description || r.raw_category}</td>
+                  <td className={directionColor(r.direction)}>{t(formatDirection(r.direction))}</td>
+                  <td className={`text-right font-mono ${directionColor(r.direction)}`}>{formatAmount(r.amount)}</td>
+                  <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category || '-'}</td>
+                  <td className="text-muted">{r.owner || '-'}</td>
+                  {renderEntryNote(r)}
+                  {renderEntryActions(r)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="table-scroll border border-rule rounded-md">
+          <table>
+            <thead>
+              <tr>
+                <th className="w-[36px]"></th>
+                <th>{dimHeader}</th>
+                <th className="w-[110px]">{t("最后交易")}</th>
+                <th className="w-[80px]">{t("平台")}</th>
+                <th className="w-[96px] text-right">{t("收入")}</th>
+                <th className="w-[96px] text-right">{t("支出")}</th>
+                <th className="w-[86px] text-right">{t("转账")}</th>
+                <th className="w-[100px]">{t("分类")}</th>
+                <th className="w-[210px]">{t("备注")}</th>
+                <th className="w-[60px] text-right">{t("笔数")}</th>
+                <th className="w-[130px] text-right">{t("操作")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {groups.map(g => {
+                const key = String(g.key ?? '')
+                const ek = groupKey(viewDim, key)
+                const expandedGroup = expanded.find(e => e.key === ek)
+                const label = viewDim === 'source' ? sourceLabel(key) : (key || '(未知)')
+                return (
+                  <Fragment key={ek}>
+                    <tr
+                      data-group={ek}
+                      className="cursor-pointer hover:bg-bg3/60"
+                      onClick={() => toggleGroup(g)}
+                    >
+                      <td>
+                        {expandedGroup ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
                       </td>
-                      <td className="pl-6 text-muted">{formatDateTime(r.occurred_at)}</td>
-                      <td colSpan={2} className="text-muted truncate max-w-[260px]" title={r.description}>
-                        <span className="text-blue mr-1">[{sourceLabel(r.source)}]</span>{r.description || r.raw_category}
+                      <td className="font-medium">
+                        {label}
+                        {viewDim !== 'counterparty' && g.counterparties > 0 && (
+                          <span className="ml-2 text-xs text-muted">{t('{n} 位对方', { n: g.counterparties })}</span>
+                        )}
                       </td>
-                      <td className={directionColor(r.direction)}>{t(formatDirection(r.direction))}</td>
-                      <td className={`text-right font-mono ${directionColor(r.direction)}`}>{formatAmount(r.amount)}</td>
+                      <td className="text-xs text-muted">{formatDateTime(g.last_time)}</td>
+                      <td className="text-xs">{allSourceLabels(g.sources || g.source)}</td>
+                      <td className="text-right font-mono text-accent">
+                        {g.income > 0 ? formatAmount(g.income) : <span className="text-muted">-</span>}
+                      </td>
+                      <td className="text-right font-mono text-accent2">
+                        {g.expense > 0 ? formatAmount(g.expense) : <span className="text-muted">-</span>}
+                      </td>
+                      <td className="text-right font-mono text-muted">
+                        {g.transfer > 0 ? formatAmount(g.transfer) : '-'}
+                      </td>
+                      <td className="text-xs">{g.category || '-'}</td>
+                      <td className="text-xs">
+                        {g.modified > 0
+                          ? <span className="text-accent2" title={t("退款对账修改过的笔数")}>{t('已改 {n} 笔', { n: g.modified })}</span>
+                          : <span className="text-muted">-</span>}
+                      </td>
+                      <td className="text-right font-mono text-sm">{g.count}</td>
                       <td></td>
-                      <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category}</td>
-                      {manual ? (
-                        <td className="text-xs truncate max-w-[210px] text-amber" title={t(manual.reason) || ''}>
-                          {t('手动')}·{t(formatDirection(manual.direction))}
-                        </td>
-                      ) : dedupMark && !dedupMark.restored ? (
-                        <td className="text-xs truncate max-w-[210px] text-blue" title={t('与平台账单重复，已忽略银行扣款')}>
-                          {t('跨平台去重')}·{dedupMark.platform}
-                        </td>
-                      ) : refundMark ? (
-                        <td className={`text-xs truncate max-w-[210px] ${refundMark.kind === 'net' ? 'text-accent2' : 'text-muted'}`} title={refundMark.full}>{refundMark.text}</td>
-                      ) : <td></td>}
-                      <td></td>
-                      <td className="text-right">
-                        <div className="flex justify-end gap-2" onClick={e => e.stopPropagation()}>
-                          {manual ? (
-                            <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销标记为处理前方向')} onClick={async () => { await restoreEntry(r.id); setMsg(t('已撤销人工标记')); await reloadKeepingExpanded() }}>
-                              <Undo2 size={13} />{t('撤销')}
-                            </button>
-                          ) : dedupMark && !dedupMark.restored ? (
-                            <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销跨平台去重，恢复银行原始交易')} onClick={async () => { await restoreCrossDedup(r.id); setMsg(t('已撤销去重，恢复原始交易')); await reloadKeepingExpanded() }}>
-                              <Undo2 size={13} />{t('撤销去重')}
-                            </button>
-                          ) : (
-                            <>
-                              {r.direction !== 'ignore' && (
-                                <button className="text-amber hover:underline flex items-center gap-1" title={t('标记为忽略，不计入收支')} onClick={() => doMark(r.id, 'ignore')}>
-                                  <Ban size={13} />{t('忽略')}
-                                </button>
-                              )}
-                              {r.direction !== 'transfer' && r.direction !== 'ignore' && (
-                                <button className="text-blue hover:underline flex items-center gap-1" title={t('标记为内部转账，不计入收支')} onClick={() => doMark(r.id, 'transfer')}>
-                                  <ArrowLeftRight size={13} />{t('转账')}
-                                </button>
-                              )}
-                              {r.direction === 'ignore' && (
-                                <button className="text-accent hover:underline" title={t('恢复为支出')} onClick={() => doMark(r.id, 'expense')}>{t('恢复')}</button>
-                              )}
-                            </>
-                          )}
-                        </div>
-                      </td>
                     </tr>
-                    )
-                  })}
-                </>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
+                    {expandedGroup && expandedGroup.rows.map(r => (
+                      <tr key={r.id} data-entry-id={r.id} className="bg-bg3/30 text-xs">
+                        <td onClick={e => e.stopPropagation()}>
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.has(r.id)}
+                            onChange={() => toggleSelect(r.id)}
+                            onClick={e => e.stopPropagation()}
+                          />
+                        </td>
+                        <td className="pl-6 text-muted">{formatDateTime(r.occurred_at)}</td>
+                        <td colSpan={2} className="text-muted truncate max-w-[260px]" title={r.description}>
+                          <span className="text-blue mr-1">[{sourceLabel(r.source)}]</span>{r.description || r.raw_category}
+                        </td>
+                        <td className={directionColor(r.direction)}>{t(formatDirection(r.direction))}</td>
+                        <td className={`text-right font-mono ${directionColor(r.direction)}`}>{formatAmount(r.amount)}</td>
+                        <td></td>
+                        <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category}</td>
+                        {renderEntryNote(r)}
+                        <td></td>
+                        {renderEntryActions(r)}
+                      </tr>
+                    ))}
+                  </Fragment>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* 分页 */}
       {totalPages > 1 && (
         <div className="flex items-center justify-center gap-2 mt-6">
           <button className="btn" disabled={page === 1} onClick={() => setPage(p => p - 1)}>{t("上一页")}</button>
-          <span className="text-sm text-muted">{t("第 {page} / {pages} 页（每页 {size} 个对方）", { page, pages: totalPages, size: pageSize })}</span>
+          <span className="text-sm text-muted">
+            {viewDim === 'none'
+              ? t("第 {page} / {pages} 页（每页 {size} 笔）", { page, pages: totalPages, size: pageSize })
+              : t("第 {page} / {pages} 页（每页 {size} 组）", { page, pages: totalPages, size: pageSize })}
+          </span>
           <button className="btn" disabled={page === totalPages} onClick={() => setPage(p => p + 1)}>{t("下一页")}</button>
         </div>
       )}
