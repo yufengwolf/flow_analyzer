@@ -5,6 +5,8 @@
 import type { ParsedRow } from './parsers/detect'
 import { shouldIgnore, isRefundRow } from './parsers/shared/rules'
 import { loadSeeds } from './taxonomy'
+import { listAllSubcategories, listCategories } from './categories'
+import { listKeywords } from './ledger'
 import { FALLBACK_PRIMARY, RESERVED_SECONDARY, UNCATEGORIZED } from './constants'
 import { getDB } from './storage'
 import { logChange } from './audit'
@@ -53,26 +55,18 @@ export interface ClassifyResult {
   summary: { total: number; skipped: number; new: number }
 }
 
-/** 从数据库加载当前生效的规则（每次调用都重新读，保证规则页改完立即生效） */
+/** 加载当前生效的规则：系统文件 + 本地用户文件 + 页面自定义（每次重新读，改完立即生效） */
 export async function loadRules(): Promise<Rules> {
   const seeds = await loadSeeds()
   const db = await getDB()
-  const kw = db.exec(
-    `SELECT category, word, origin, sort, id FROM category_keywords
-      WHERE COALESCE(origin, 'system') != 'hidden'
-      ORDER BY category, sort, id`,
-  ) as { category: string; word: string; origin: string; sort: number; id: number }[]
-  const fam = db.exec('SELECT name FROM family_accounts') as { name: string }[]
-  const catRows = db.exec('SELECT name, sort FROM categories ORDER BY sort, id') as {
-    name: string; sort: number
-  }[]
-  const subRows = db.exec('SELECT primary_name, name, sort FROM subcategories') as {
-    primary_name: string; name: string; sort: number
-  }[]
-  const catSort = new Map(catRows.map(r => [r.name, Number(r.sort) || 0]))
-  const subSort = new Map(
-    subRows.map(r => [`${r.primary_name}/${r.name}`, Number(r.sort) || 0]),
-  )
+  const [kw, catRows, subRows, fam] = await Promise.all([
+    listKeywords(),
+    listCategories(),
+    listAllSubcategories(),
+    Promise.resolve(db.exec('SELECT name FROM family_accounts') as { name: string }[]),
+  ])
+  const catSort = new Map(catRows.map((r, i) => [r.name, i]))
+  const subSort = new Map(subRows.map((r, i) => [`${r.primary_name}/${r.name}`, i]))
   return {
     keywords: kw
       .filter(r => stripWeakKeyword(r.word))

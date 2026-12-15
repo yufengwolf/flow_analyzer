@@ -7,6 +7,9 @@ dist/
 # sql.js 本地
 /public/sql-wasm*
 
+# 用户级分类：本地私有，不进仓库 / 不上传
+/public/seeds/keywords.user.json
+
 # Python
 __pycache__/
 *.pyc

@@ -379,6 +379,9 @@ const DICT: Record<string, Partial<Record<Lang, string>>> = {
   "撤销归一": { en: "Undo normalization" },
   "内部转账归一：与对面家庭成员流水配对，渠道对方名已替换": { en: "Internal transfer normalized: matched with the family member's opposite entry; channel name replaced" },
   "确定撤销这笔内部转账归一？对方户名和方向会恢复，可能重新计入收支。": { en: "Undo this internal transfer normalization? The original counterparty and direction return and may count again." },
+  "来自分类文件": { en: "From taxonomy files" },
+  "删除自定义关键词": { en: "Delete custom keyword" },
+  "系统分类来自仓库，用户分类来自本地 keywords.user.json；两者的词会合并用于分类。": { en: "System taxonomy comes from the repo; user taxonomy from local keywords.user.json. Both are merged for classification." },
 }
 
 function readLang(): Lang {
