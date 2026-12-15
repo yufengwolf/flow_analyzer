@@ -33,46 +33,51 @@ const seedDB = fs.readFileSync(dbFile).toString('base64')
 // 生成不含真实账户信息的同版式 PDF：两页行 y 坐标完全相同（真实农行版式），
 // 含折行对手信息与重复日志号；旧实现按全库 y 抓行会把两页拼成一行导致漏单。
 const pdfFile = path.join(TMP, 'abc-statement.pdf')
+const badPdfFile = path.join(TMP, 'abc-bad-balance.pdf')
 const genPy = `
 import pymupdf, sys
-doc = pymupdf.open()
 font_path = 'C:/Windows/Fonts/simhei.ttf'
 HEADERS = [(52,'交易日期'),(97.2,'交易时间'),(137.6,'交易摘要'),(178,'交易金额'),(218.5,'本次余额'),(258.9,'对手信息'),(311.2,'日志号'),(356.4,'交易渠道'),(396.8,'交易附言')]
 COLS = [52,97.2,137.6,178,218.5,258.9,311.2,356.4,396.8]
-def make_page(rows, page_no):
-    page = doc.new_page(width=595, height=842)
-    page.insert_font(fontname='hei', fontfile=font_path)
-    def put(x, y, s, size=8):
-        page.insert_text((x, y), s, fontname='hei', fontsize=size)
-    put(50, 75, '户名：测试用户', 9)
-    put(432.5, 75, '账户：6228480000000000000', 9)
-    put(50, 105, '起止日期：20260101-20261214', 9)
-    put(401, 105, '电子流水号：ABC-TEST-001', 9)
-    put(217.5, 60, '中国农业银行账户活期交易明细清单', 10)
-    for x, s in HEADERS: put(x, 125.5, s)
-    for y, vals in rows:
-        for x, v in zip(COLS, vals): put(x, y, v)
-    put(50, 210, '该交易明细因不可预测的非人控技术原因可能导致数据缺失，明细内容仅供参考')
-    put(270.5, 822, '第%d页，共2页' % page_no)
-make_page([
- (143, ['20261201','101010','支付宝','-12.34','100.00','测试商家甲','A000000001','电子商务','UA111测试商家甲公司']),
- (158, ['20261121','','结息','+0.01','112.34','--','0000000001','','个人活期结息']),
- (173, ['20261121','','利息税','+0.00','112.33','--','0000000001','','个人活期结息']),
- (188, ['20261101','095500','微信支付','-5.00','112.32','测试商户乙','B000000002','电子商务','NA222测试商户乙']),
-], 1)
-# 第 2 页使用与第 1 页完全相同的 y=143/158：跨页混行会拼出 2026120120261005 / -12.34-7.77
-make_page([
- (143, ['20261005','091010','财付通','-7.77','88.00','测试商家丙','C000000003','电子商务','UA333测试商家丙']),
- (158, ['20261006','101010','支付宝','+8.88','96.88','测试商家丁','D000000004','电子商务','NA444测试商家丁']),
-], 2)
-# 折行：第 1 页对手信息末尾补字
-p = doc[0]
-p.insert_text((258.9, 143), '公司', fontname='hei', fontsize=8)
-p.insert_text((396.8, 188), '服务', fontname='hei', fontsize=8)
-doc.save(sys.argv[1])
+def build(path, bad_balance=False):
+    doc = pymupdf.open()
+    def make_page(rows, page_no):
+        page = doc.new_page(width=595, height=842)
+        page.insert_font(fontname='hei', fontfile=font_path)
+        def put(x, y, s, size=8):
+            page.insert_text((x, y), s, fontname='hei', fontsize=size)
+        put(50, 75, '户名：测试用户', 9)
+        put(432.5, 75, '账户：6228480000000000000', 9)
+        put(50, 105, '起止日期：20260101-20261214', 9)
+        put(401, 105, '电子流水号：ABC-TEST-001', 9)
+        put(217.5, 60, '中国农业银行账户活期交易明细清单', 10)
+        for x, s in HEADERS: put(x, 125.5, s)
+        for y, vals in rows:
+            for x, v in zip(COLS, vals): put(x, y, v)
+        put(50, 210, '该交易明细因不可预测的非人控技术原因可能导致数据缺失，明细内容仅供参考')
+        put(270.5, 822, '第%d页，共2页' % page_no)
+    # 余额链连续：100.00 -(-12.34)=112.34, 112.34-0.01=112.33, 112.33-0=112.33, 112.33-(-5)=117.33
+    make_page([
+     (143, ['20261201','101010','支付宝','-12.34','100.00','测试商家甲','A000000001','电子商务','UA111测试商家甲公司']),
+     (158, ['20261121','','结息','+0.01','112.34','--','0000000001','','个人活期结息']),
+     (173, ['20261121','','利息税','+0.00','112.33','--','0000000001','','个人活期结息']),
+     (188, ['20261101','095500','微信支付','-5.00','112.33','测试商户乙','B000000002','电子商务','NA222测试商户乙']),
+    ], 1)
+    # 第 2 页使用与第 1 页完全相同的 y=143/158；117.33-8.88=108.45 跨页也连续
+    make_page([
+     (143, ['20261006','101010','支付宝','+8.88','999.00' if bad_balance else '117.33','测试商家丁','D000000004','电子商务','NA444测试商家丁']),
+     (158, ['20261005','091010','财付通','-7.77','108.45','测试商家丙','C000000003','电子商务','UA333测试商家丙']),
+    ], 2)
+    p = doc[0]
+    p.insert_text((258.9, 143), '公司', fontname='hei', fontsize=8)
+    p.insert_text((396.8, 188), '服务', fontname='hei', fontsize=8)
+    doc.save(path)
+build(sys.argv[1])
+build(sys.argv[2], True)
 `
-assert.equal(spawnSync(PY, ['-c', genPy, pdfFile], { encoding: 'utf8' }).status, 0)
+assert.equal(spawnSync(PY, ['-c', genPy, pdfFile, badPdfFile], { encoding: 'utf8' }).status, 0)
 const pdfB64 = fs.readFileSync(pdfFile).toString('base64')
+const badPdfB64 = fs.readFileSync(badPdfFile).toString('base64')
 
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname)
@@ -191,6 +196,7 @@ try {
   for (const marker of ['2026-12-01', '2026-11-21', '2026-10-05', '测试商家甲公司', '测试商家丙', '12.34']) {
     assert.ok(previewText.includes(marker), `预览缺少 ${marker}: ${previewText}`)
   }
+  assert.ok(await waitFor('document.body.innerText.includes("余额校验通过")'), '余额连续未显示校验通过')
 
   assert.ok(await clickText('确认导入'), '确认导入失败')
   assert.ok(await waitFor('!!document.querySelector(\'[data-testid="owner-prompt"]\')'), '未弹归属人确认')
@@ -226,7 +232,26 @@ print(json.dumps(rows,ensure_ascii=False))`
   assert.equal(byOrder['D000000004'][2], 'income')
   assert.equal(byOrder['D000000004'][3], '测试商家丁')
 
-  console.log('ABC PDF browser check passed: 6 rows across 2 pages, wrapped counterparty, duplicate log, zero-amount ignore')
+  // 余额不连续的账单必须告警，且不静默丢数据
+  assert.ok(await clickText('继续导入'), '关闭导入结果弹窗失败')
+  assert.ok(await evaluate(`(() => {
+    const input = [...document.querySelectorAll('input[type=file]')].find(x => x.accept.includes('.pdf'))
+    if (!input) return false
+    const bytes = Uint8Array.from(atob('${badPdfB64}'), c => c.charCodeAt(0))
+    const dt = new DataTransfer()
+    dt.items.add(new File([bytes], '余额异常明细.pdf', { type: 'application/pdf' }))
+    input.files = dt.files
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    return true
+  })()`), '异常余额 PDF 上传失败')
+  assert.ok(await waitFor('document.body.innerText.includes("余额校验 2 行异常")'), '余额不连续未告警')
+  assert.ok(await evaluate(`(() => {
+    const el = [...document.querySelectorAll('div')].find(x => x.textContent.includes('余额异常明细.pdf') && x.className.includes('rounded-md'))
+    if (!el) return false; el.click(); return true
+  })()`), '未找到异常 PDF 文件行')
+  assert.ok(await waitFor('document.body.innerText.includes("请核对原始账单后再导入")'), '预览区未显示核对提示')
+
+  console.log('ABC PDF browser check passed: 6 rows across 2 pages, balance chain ok/alert, wrapped counterparty, duplicate log, zero-amount ignore')
 } finally {
   if (ws) ws.close()
   chrome.kill('SIGKILL')

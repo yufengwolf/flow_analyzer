@@ -29,9 +29,24 @@ interface PdfMeta {
   period: string
 }
 
+export interface BalanceIssue {
+  occurred_at: string
+  balance: number       // 本行余额（元）
+  amount: number        // 本行带符号金额（元）
+  expected: number      // 按余额链推算的下一行余额
+  actual: number        // 下一行实际余额
+}
+
+export interface BalanceCheck {
+  checked: number
+  ok: number
+  issues: BalanceIssue[]
+}
+
 export interface AbcPdfResult {
   rows: ParsedRow[]
   meta: PdfMeta
+  balanceCheck: BalanceCheck
 }
 
 // PDF 里的固定列起点（A4 宽度 595）
@@ -171,6 +186,42 @@ function toParsedRow(raw: RawRow, meta: PdfMeta): ParsedRow | null {
   }
 }
 
+function toCents(value: string): number | null {
+  const s = String(value).replace(/[,¥￥\s]/g, '')
+  if (!/^[+-]?\d+(?:\.\d+)?$/.test(s)) return null
+  return Math.round(Number(s) * 100)
+}
+
+/**
+ * 银行按时间倒序打印：本行余额 - 本行带符号金额 = 下一行（更早）余额。
+ * 用它校验跨行解析是否错位（如跨页拼接、列错位、符号丢失）。
+ * 只报告，不修改或丢弃数据。
+ */
+function checkBalanceChain(rows: ParsedRow[]): BalanceCheck {
+  const issues: BalanceIssue[] = []
+  let checked = 0
+  let ok = 0
+  for (let i = 0; i < rows.length - 1; i++) {
+    const cur = rows[i]
+    const next = rows[i + 1]
+    const balance = toCents(String(cur.raw_json['本次余额'] ?? ''))
+    const nextBalance = toCents(String(next.raw_json['本次余额'] ?? ''))
+    const amount = toCents(String(cur.raw_json['交易金额'] ?? ''))
+    if (balance === null || nextBalance === null || amount === null) continue
+    checked++
+    const expected = balance - amount
+    if (Math.abs(expected - nextBalance) <= 1) ok++
+    else issues.push({
+      occurred_at: cur.occurred_at,
+      balance: balance / 100,
+      amount: amount / 100,
+      expected: expected / 100,
+      actual: nextBalance / 100,
+    })
+  }
+  return { checked, ok, issues }
+}
+
 /** 解析农业银行 PDF 活期交易明细；不是农行格式时抛错 */
 export async function parseAbcPdf(buffer: ArrayBuffer): Promise<AbcPdfResult> {
   const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise
@@ -206,7 +257,7 @@ export async function parseAbcPdf(buffer: ArrayBuffer): Promise<AbcPdfResult> {
       .map(raw => toParsedRow(raw, meta))
       .filter((r): r is ParsedRow => !!r)
     if (!rows.length) throw new Error('农业银行 PDF 里没找到可识别的交易明细')
-    return { rows, meta }
+    return { rows, meta, balanceCheck: checkBalanceChain(rows) }
   } finally {
     await doc.destroy()
   }

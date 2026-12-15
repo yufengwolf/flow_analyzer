@@ -8,7 +8,7 @@ import { detectAndParse, isBillFile } from '@/core/parsers/detect'
 import { classifyRows } from '@/core/classify'
 import { reconcileRefunds } from '@/core/refunds'
 import { reconcileCrossDedupe } from '@/core/crossDedupe'
-import type { ParsedRow } from '@/core/parsers/detect'
+import type { ParsedRow, BalanceCheck } from '@/core/parsers/detect'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
 
@@ -27,6 +27,7 @@ interface FileState {
   sourceLabel: string
   message?: string
   rows: ParsedRow[]
+  balanceCheck?: BalanceCheck  // 银行账单余额链校验结果
   skippedByFilter?: boolean  // 文件夹里被过滤掉的非账单文件，仅提示不解析
 }
 
@@ -92,7 +93,7 @@ export default function ImportPage() {
         // 预分类
         await classifyRows({ rows: result.rows, owner: '' })
         setFiles(curr => curr.map((f, k) => k === idx
-          ? { ...f, status: 'ready', source: result.source, sourceLabel: result.label, rows: result.rows } : f))
+          ? { ...f, status: 'ready', source: result.source, sourceLabel: result.label, rows: result.rows, balanceCheck: result.balanceCheck } : f))
       } catch (e: any) {
         setFiles(curr => curr.map((f, k) => k === idx
           ? { ...f, status: 'error', message: String(e?.message ?? e) } : f))
@@ -340,7 +341,13 @@ export default function ImportPage() {
                   {f.path && <div className="text-[11px] text-muted truncate" title={f.path}>{f.path}</div>}
                   <div className="text-xs flex items-center gap-2 mt-0.5">
                     {f.status === 'parsing' && <span className="text-muted flex items-center gap-1"><Search size={12} className="animate-pulse" /> {t("解析中...")}</span>}
-                    {f.status === 'ready' && <><span className="text-accent">✓ {f.sourceLabel}</span><span className="text-muted">· {f.rows.length} 行</span></>}
+                    {f.status === 'ready' && <>
+                      <span className="text-accent">✓ {f.sourceLabel}</span>
+                      <span className="text-muted">· {f.rows.length} 行</span>
+                      {f.balanceCheck?.checked ? (f.balanceCheck.issues.length > 0
+                        ? <span className="text-accent2 flex items-center gap-1"><AlertCircle size={12} /> {t("余额校验 {n} 行异常", { n: f.balanceCheck.issues.length })}</span>
+                        : <span className="text-muted">· {t("余额校验通过")}</span>) : null}
+                    </>}
                     {f.status === 'error' && <span className="text-accent2 flex items-center gap-1"><AlertCircle size={12} /> {f.message}</span>}
                     {f.status === 'pending' && <span className="text-muted">{t("等待中")}</span>}
                   </div>
@@ -369,6 +376,15 @@ export default function ImportPage() {
               </span>
             </div>
           </div>
+          {activeFile?.balanceCheck && activeFile.balanceCheck.issues.length > 0 && (
+            <div className="mb-3 p-2 rounded border border-accent2/40 bg-accent2/10 text-xs text-accent2">
+              <AlertCircle size={13} className="inline mr-1" />
+              {t("余额校验发现 {n} 行不连续：{times}。请核对原始账单后再导入。", {
+                n: activeFile.balanceCheck.issues.length,
+                times: activeFile.balanceCheck.issues.slice(0, 3).map(x => formatDateTime(x.occurred_at)).join('、'),
+              })}
+            </div>
+          )}
           <div className="table-scroll max-h-[500px] overflow-auto rounded border border-rule">
             <table>
               <thead>

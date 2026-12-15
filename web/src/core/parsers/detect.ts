@@ -3,7 +3,7 @@
 
 import { read, utils } from 'xlsx'
 import { PLATFORMS, matchParser, parseRows, type ParsedRow, type PlatformSpec } from './spec'
-import { ABC_LABEL, ABC_SOURCE, parseAbcPdf } from './abcPdf'
+import { ABC_LABEL, ABC_SOURCE, parseAbcPdf, type BalanceCheck } from './abcPdf'
 
 export interface ParseResult {
   source: string | null
@@ -13,10 +13,12 @@ export interface ParseResult {
   columns: string[]
   skipped: number
   rows: ParsedRow[]
+  balanceCheck?: BalanceCheck
 }
 
 // 重新 export ParsedRow，让外部通过这个文件引用
 export type { ParsedRow } from './spec'
+export type { BalanceCheck } from './abcPdf'
 
 /**
  * 文件夹导入时筛出「可能是账单」的文件。
@@ -150,6 +152,7 @@ export async function detectAndParse(
         columns: ['交易日期', '交易时间', '交易摘要', '交易金额', '本次余额', '对手信息', '日志号', '交易渠道', '交易附言'],
         skipped: 0,
         rows: parsed.rows,
+        balanceCheck: parsed.balanceCheck,
       }
     } catch (e: any) {
       return {
