@@ -15,11 +15,29 @@ export interface ListFilter {
   end?: string               // 日期 <=
 }
 
+// 分组维度。'none' 表示不聚合（明细视图），由 listEntriesPage 处理。
+export type GroupDim = 'counterparty' | 'year' | 'month' | 'source' | 'category' | 'owner' | 'none'
+export type AggregateDim = Exclude<GroupDim, 'none'>
+
+// 各聚合维度对应的 SQL 分组表达式（year/month 用 occurred_at 前缀，索引友好）
+const DIM_EXPR: Record<AggregateDim, string> = {
+  counterparty: 'counterparty',
+  year: 'substr(occurred_at,1,4)',
+  month: 'substr(occurred_at,1,7)',
+  source: 'source',
+  category: 'category',
+  owner: 'owner',
+}
+
 export interface GroupItem {
+  key: string              // 分组键（对方名 / 年 / 月 / 平台 / 分类 / 归属人），用于展开匹配
+  label: string            // 显示名（当前等于 key，UI 层可再格式化）
+  counterparties: number   // 该组涉及的对方数（对方维度下恒为 1）
+  // —— 兼容旧 UI 的字段，下一轮切换视图后可精简 ——
   counterparty: string
   last_time: string
   source: string
-  sources: string          // 该对方涉及的全部平台（去重后逗号拼接），避免 MAX(source) 误导
+  sources: string          // 该组涉及的全部平台（去重后逗号拼接）
   income: number
   expense: number
   transfer: number
@@ -27,7 +45,7 @@ export interface GroupItem {
   raw_category: string
   owner: string
   count: number
-  modified: number                 // 被退款对账改过的笔数（净额化 / 退款行处理）
+  modified: number         // 被退款对账改过的笔数（净额化 / 退款行处理）
 }
 
 function applyFilter(sql: string, params: any[], f?: ListFilter): string {
@@ -42,6 +60,21 @@ function applyFilter(sql: string, params: any[], f?: ListFilter): string {
   return sql
 }
 
+// 构造 WHERE 片段（listGroups / listEntriesPage 共用）
+function buildWhere(f?: ListFilter): { sql: string; params: any[] } {
+  const params: any[] = []
+  let sql = '1=1'
+  if (!f) return { sql, params }
+  if (f.owner) { sql += ' AND owner = ?'; params.push(f.owner) }
+  if (f.direction) { sql += ' AND direction = ?'; params.push(f.direction) }
+  if (f.category) { sql += ' AND category = ?'; params.push(f.category) }
+  if (f.source) { sql += ' AND source = ?'; params.push(f.source) }
+  if (f.start) { sql += ' AND occurred_at >= ?'; params.push(f.start) }
+  if (f.end) { sql += ' AND occurred_at <= ?'; params.push(f.end) }
+  if (f.keyword) { sql += ' AND (counterparty LIKE ? OR description LIKE ?)'; params.push(`%${f.keyword}%`, `%${f.keyword}%`) }
+  return { sql, params }
+}
+
 export async function listEntries(f?: ListFilter, limit = 500): Promise<LedgerEntry[]> {
   const db = await getDB()
   const params: any[] = []
@@ -51,21 +84,22 @@ export async function listEntries(f?: ListFilter, limit = 500): Promise<LedgerEn
   return db.exec(sql, params) as LedgerEntry[]
 }
 
-export async function listGroups(f?: ListFilter, sortBy: 'time' | 'amount' = 'time', dir: 'desc' | 'asc' = 'desc', page = 1, pageSize = 50): Promise<{ groups: GroupItem[]; total: number }> {
+// dim 放最后一个参数并默认 counterparty —— 保持既有调用方不变
+export async function listGroups(
+  f?: ListFilter,
+  sortBy: 'time' | 'amount' = 'time',
+  dir: 'desc' | 'asc' = 'desc',
+  page = 1,
+  pageSize = 50,
+  dim: AggregateDim = 'counterparty',
+): Promise<{ groups: GroupItem[]; total: number }> {
   const db = await getDB()
-  const params: any[] = []
-  let baseWhere = '1=1'
-  if (f?.owner) { baseWhere += ' AND owner = ?'; params.push(f.owner) }
-  if (f?.direction) { baseWhere += ' AND direction = ?'; params.push(f.direction) }
-  if (f?.category) { baseWhere += ' AND category = ?'; params.push(f.category) }
-  if (f?.source) { baseWhere += ' AND source = ?'; params.push(f.source) }
-  if (f?.start) { baseWhere += ' AND occurred_at >= ?'; params.push(f.start) }
-  if (f?.end) { baseWhere += ' AND occurred_at <= ?'; params.push(f.end) }
-  if (f?.keyword) { baseWhere += ' AND (counterparty LIKE ? OR description LIKE ?)'; params.push(`%${f.keyword}%`, `%${f.keyword}%`) }
+  const { sql: baseWhere, params } = buildWhere(f)
+  const expr = DIM_EXPR[dim] || DIM_EXPR.counterparty
 
-  // 总数
+  // 总数：按同一个维度分组后的组数
   const countRows = db.exec(
-    `SELECT COUNT(*) as c FROM (SELECT counterparty FROM ledger_entries WHERE ${baseWhere} GROUP BY counterparty)`,
+    `SELECT COUNT(*) as c FROM (SELECT ${expr} AS g FROM ledger_entries WHERE ${baseWhere} GROUP BY ${expr})`,
     params,
   )
   const total = Number((countRows[0] as any)?.c ?? 0)
@@ -74,8 +108,12 @@ export async function listGroups(f?: ListFilter, sortBy: 'time' | 'amount' = 'ti
   const orderDir = dir === 'desc' ? 'DESC' : 'ASC'
   const offset = (page - 1) * pageSize
 
+  // key/label = 分组表达式；counterparty 字段在对方维度下与 key 相同，兼容旧 UI
   const groups = db.exec(
-    `SELECT counterparty,
+    `SELECT ${expr} as key,
+            ${expr} as label,
+            ${expr} as counterparty,
+            COUNT(DISTINCT counterparty) as counterparties,
             MAX(occurred_at) as last_time,
             MAX(source) as source,
             GROUP_CONCAT(DISTINCT source) as sources,
@@ -89,7 +127,7 @@ export async function listGroups(f?: ListFilter, sortBy: 'time' | 'amount' = 'ti
             SUM(CASE WHEN instr(raw_json, '__refund_applied') > 0 THEN 1 ELSE 0 END) as modified
        FROM ledger_entries
        WHERE ${baseWhere}
-       GROUP BY counterparty
+       GROUP BY ${expr}
        ORDER BY ${orderExpr} ${orderDir}
        LIMIT ${pageSize} OFFSET ${offset}`,
     params,
@@ -98,13 +136,46 @@ export async function listGroups(f?: ListFilter, sortBy: 'time' | 'amount' = 'ti
   return { groups, total }
 }
 
-export async function listEntriesByGroup(counterparty: string, f?: ListFilter): Promise<LedgerEntry[]> {
+// 按任意聚合维度展开某组明细。key 是分组值（对方名 / 年 / 月 / 平台 / 分类 / 归属人）
+export async function listEntriesByDim(dim: AggregateDim, key: string, f?: ListFilter): Promise<LedgerEntry[]> {
   const db = await getDB()
-  const params: any[] = [counterparty]
-  let sql = 'SELECT * FROM ledger_entries WHERE counterparty = ?'
+  const expr = DIM_EXPR[dim] || DIM_EXPR.counterparty
+  const params: any[] = [key]
+  let sql = `SELECT * FROM ledger_entries WHERE ${expr} = ?`
   sql = applyFilter(sql, params, f)
   sql += ' ORDER BY occurred_at DESC, id DESC'
   return db.exec(sql, params) as LedgerEntry[]
+}
+
+// 明细分页（dim='none'）—— 不聚合，按原始交易时间逐笔显示
+export async function listEntriesPage(
+  f?: ListFilter,
+  sortBy: 'time' | 'amount' = 'time',
+  dir: 'desc' | 'asc' = 'desc',
+  page = 1,
+  pageSize = 100,
+): Promise<{ rows: LedgerEntry[]; total: number }> {
+  const db = await getDB()
+  const { sql: baseWhere, params } = buildWhere(f)
+
+  const countRows = db.exec(`SELECT COUNT(*) as c FROM ledger_entries WHERE ${baseWhere}`, params)
+  const total = Number((countRows[0] as any)?.c ?? 0)
+
+  const orderCol = sortBy === 'amount' ? 'amount' : 'occurred_at'
+  const orderDir = dir === 'desc' ? 'DESC' : 'ASC'
+  const offset = (page - 1) * pageSize
+  const rows = db.exec(
+    `SELECT * FROM ledger_entries WHERE ${baseWhere}
+      ORDER BY ${orderCol} ${orderDir}, id ${orderDir}
+      LIMIT ${pageSize} OFFSET ${offset}`,
+    params,
+  ) as LedgerEntry[]
+  return { rows, total }
+}
+
+// 兼容旧调用
+export async function listEntriesByGroup(counterparty: string, f?: ListFilter): Promise<LedgerEntry[]> {
+  return listEntriesByDim('counterparty', counterparty, f)
 }
 
 export async function getEntry(id: number): Promise<LedgerEntry | null> {
