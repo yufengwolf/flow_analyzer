@@ -100,7 +100,7 @@ try {
     entryPoints: [path.join(root, 'src/core/reportScope.ts')],
     outfile: scopeOut, bundle: true, platform: 'node', format: 'cjs', target: 'node20', logLevel: 'silent',
   })
-  const { yearOptions, defaultScope, scopeRows, grainFor, periodLabelFor, ALL_YEARS } = require(scopeOut)
+  const { yearOptions, defaultScope, scopeRows, grainFor, ALL_YEARS } = require(scopeOut)
   const multiYear = [...rows, row(9, '2025-06-01 10:00:00', 999, 'expense', '去年商店')]
   assert.deepEqual(yearOptions(multiYear), ['2026', '2025'], '年份倒序，最近一年在前')
   assert.equal(defaultScope(multiYear), '2026')
@@ -108,7 +108,6 @@ try {
   assert.equal(scopeRows(multiYear, ALL_YEARS).length, 8, '全部年份保留所有流水')
   assert.equal(grainFor('2026', 'day'), 'day', '单一年份可细化到日')
   assert.equal(grainFor(ALL_YEARS, 'day'), 'year', '全部年份强制按年')
-  assert.equal(periodLabelFor('2026-01', 'month'), '1 月')
   assert.deepEqual(yearOptions([]).length, 1, '空库也应给出可选年份')
 
   console.log('Report view analytics tests passed: income ranking / stability / balance / scope / day grain / owner / refund sign')

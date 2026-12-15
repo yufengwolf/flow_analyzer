@@ -1,5 +1,5 @@
 // 报表入口：顶层先选统计范围（默认最近一年 / 历史年份 / 全部年份），三个视图共用同一份裁剪后的流水。
-// 范围决定卡片粒度：全部年份 → 按年；单一年份 → 按月，可再切到按日。
+// 范围决定图表粒度：全部年份 → 按年；单一年份 → 按月，可再切到按日。
 
 import { useEffect, useMemo, useState } from 'react'
 import { listEntries, listOwners } from '@/core/ledger'
@@ -10,7 +10,6 @@ import {
 import { useApp } from '@/store/app'
 import { useI18n } from '@/i18n'
 import type { LedgerEntry } from '@/core/types'
-import PeriodOverview from './reports/PeriodOverview'
 import IncomeReport from './reports/IncomeReport'
 import ExpenseReport from './reports/ExpenseReport'
 import BalanceReport from './reports/BalanceReport'
@@ -38,7 +37,7 @@ export default function ReportPage() {
   const isAllYears = currentScope === ALL_YEARS
   const grain: PeriodGrain = grainFor(currentScope, detail)
   const scopedRows = useMemo(() => scopeRows(rows, currentScope), [rows, currentScope])
-  const overview = useMemo(
+  const analytics = useMemo(
     () => buildBalanceAnalytics(scopedRows, ownerFilter, grain),
     [scopedRows, ownerFilter, grain],
   )
@@ -72,7 +71,7 @@ export default function ReportPage() {
         </div>
       </div>
 
-      {/* 统计范围与明细粒度：年度报告优先，旧版的全局「按年/按月」按钮不再和范围混用 */}
+      {/* 统计范围与图表粒度：年度报告优先，旧版的全局「按年/按月」按钮不再和范围混用 */}
       <div className="card mb-6">
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-2 flex-wrap">
@@ -88,11 +87,11 @@ export default function ReportPage() {
               <option value={ALL_YEARS}>{t('全部年份（累计）')}</option>
             </select>
             <span className="text-xs text-muted ml-2">
-              {isAllYears ? t('所有年份汇总在一起，卡片按年展示') : t('当前年份单独统计，卡片按月展示')}
+              {isAllYears ? t('所有年份汇总在一起，图表按年展示') : t('当前年份单独统计，图表按月展示')}
             </span>
           </div>
           <div className="flex items-center gap-2">
-            <span className="text-xs text-muted">{t('明细粒度')}</span>
+            <span className="text-xs text-muted">{t('图表粒度')}</span>
             {isAllYears ? (
               <span className="px-3 py-1 text-xs rounded-md bg-bg3 text-ink border border-rule">{t('按年汇总')}</span>
             ) : (
@@ -110,8 +109,6 @@ export default function ReportPage() {
         </div>
       </div>
 
-      <PeriodOverview flows={overview.periods} grain={grain} isAllYears={isAllYears} />
-
       {kind === 'income' && (
         <IncomeReport rows={scopedRows} owner={ownerFilter} grain={grain} isAllYears={isAllYears} />
       )}
@@ -123,7 +120,7 @@ export default function ReportPage() {
           rows={scopedRows}
           owner={ownerFilter}
           grain={grain}
-          analytics={overview}
+          analytics={analytics}
           isAllYears={isAllYears}
         />
       )}

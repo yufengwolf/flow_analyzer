@@ -169,18 +169,20 @@ try {
   const expense = await snap()
   assert.ok(expense.canvas >= 4, `支出视图图表数不足: ${expense.canvas}`)
   assert.ok(expense.text.includes('消费习惯分析'), '支出视图缺少消费习惯')
-  assert.ok(expense.text.includes('月度概览'), '默认应展示最近一年的月度概览')
+  assert.ok(expense.text.includes('支出趋势（按月）'), '默认应按月展示图表')
+  assert.ok(!expense.text.includes('月度概览'), '不应再显示周期概览卡片')
   assert.ok(expense.text.includes('最近一年'), '默认范围应标注最近一年')
   assert.equal(await metric('总支出'), '¥400.00', '默认只统计最近一年，不含 2025 年流水')
   await shot('report-expense.png')
 
   const allYears = await selectScope('all')
-  assert.ok(allYears.text.includes('年度概览'), '全部年份应改为按年卡片')
+  assert.ok(allYears.text.includes('支出趋势（按年）'), '全部年份应改为按年图表')
+  assert.ok(!allYears.text.includes('年度概览'), '不应再显示周期概览卡片')
   assert.equal(await metric('总支出'), '¥1399.00', '全部年份应累计 2025 + 2026')
   await shot('report-all-years.png')
 
   await selectScope('2026')
-  assert.ok((await snap()).text.includes('月度概览'), '切回单一年份应恢复按月卡片')
+  assert.ok((await snap()).text.includes('支出趋势（按月）'), '切回单一年份应恢复按月图表')
 
   const income = await clickTab('收入')
   assert.ok(income.canvas >= 4, `收入视图图表数不足: ${income.canvas}`)
@@ -189,7 +191,7 @@ try {
   }
   const daily = await clickTab('按日')
   assert.ok(daily.text.includes('每天收入多少'), '收入视图按日切换失败')
-  assert.ok(daily.text.includes('每日概览'), '按日应在概览卡片中逐日展示')
+  assert.ok(!daily.text.includes('每日概览'), '不应再显示周期概览卡片')
   await shot('report-income.png')
 
   const balance = await clickTab('综合')
