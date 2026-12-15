@@ -7,8 +7,9 @@ dist/
 # sql.js 本地
 /public/sql-wasm*
 
-# 用户级分类：本地私有，不进仓库 / 不上传
+# 用户级分类 / 白名单：本地私有，不进仓库 / 不上传
 /public/seeds/keywords.user.json
+/public/seeds/family_accounts.user.json
 
 # Python
 __pycache__/

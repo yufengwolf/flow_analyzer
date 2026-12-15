@@ -264,7 +264,7 @@ export default function LedgerPage() {
       </td>
     }
     if (transferMark) {
-      return <td className="text-xs truncate max-w-[190px] text-blue" title={t('内部转账归一：与对面家庭成员流水配对，渠道对方名已替换')}>
+      return <td className="text-xs truncate max-w-[190px] text-blue" title={t('内部转账归一：与对面白名单账户流水配对，渠道对方名已替换')}>
         {t('内部转账')}·{transferMark.familyName}
       </td>
     }

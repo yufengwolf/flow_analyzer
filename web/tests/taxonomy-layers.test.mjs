@@ -21,7 +21,7 @@ try {
     target: 'node20',
     logLevel: 'silent',
   })
-  const { mergeKeywordTrees } = require(out)
+  const { mergeKeywordTrees, mergeWhitelist } = require(out)
 
   const system = {
     日常购物: { 未分类: ['超市', '便利蜂'] },
@@ -50,7 +50,16 @@ try {
   const legacy = mergeKeywordTrees({ 人情往来: ['~转账'] }, { 人情往来: ['红包'] })
   assert.deepEqual(legacy['人情往来']['未分类'], ['~转账', '红包'], '旧格式词数组归一到未分类')
 
-  console.log('Taxonomy merge tests passed: 单树合并、入参不变、旧格式兼容')
+  // 白名单：系统在前、私有在后，去重去空，不改入参
+  const sysWl = ['沈许燕', '爸爸']
+  const userWl = ['我的另一张卡', '沈许燕', '  ']
+  const mergedWl = mergeWhitelist(sysWl, userWl)
+  assert.deepEqual(mergedWl, ['沈许燕', '爸爸', '我的另一张卡'])
+  assert.deepEqual(sysWl, ['沈许燕', '爸爸'], '合并不能改写系统白名单')
+  assert.deepEqual(userWl, ['我的另一张卡', '沈许燕', '  '], '合并不能改写用户白名单')
+  assert.deepEqual(mergeWhitelist(null, undefined), [], '缺失种子文件返回空名单')
+
+  console.log('Taxonomy merge tests passed: 单树合并、白名单合并、入参不变、旧格式兼容')
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }

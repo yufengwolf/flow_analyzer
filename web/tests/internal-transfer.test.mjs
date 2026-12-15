@@ -1,4 +1,4 @@
-// 内部转账配对：工行把渠道写成对方户名时，用对面家庭成员流水归一。
+// 内部转账配对：工行把渠道写成对方户名时，用对面白名单账户流水归一。
 import assert from 'node:assert/strict'
 import { build } from 'esbuild'
 import fs from 'node:fs'
@@ -81,9 +81,9 @@ try {
   const first = await reconcileInternalTransfers()
   assert.equal(first.matched, 1, '50,000 的互补流水应配成一对')
   assert.equal(first.normalized, 1, '渠道型对方户名应归一一次')
-  assert.equal(rows[0].direction, 'ignore', '非家庭成员一侧应改为忽略')
-  assert.equal(rows[0].counterparty, '沈许燕', '对方户名应改为家庭成员')
-  assert.equal(rows[1].direction, 'ignore', '家庭成员一侧保持忽略')
+  assert.equal(rows[0].direction, 'ignore', '非白名单一侧应改为忽略')
+  assert.equal(rows[0].counterparty, '沈许燕', '对方户名应改为白名单账户')
+  assert.equal(rows[1].direction, 'ignore', '白名单一侧保持忽略')
   assert.equal(rows[1].counterparty, '沈许燕')
   assert.equal(rows[2].counterparty, '银联转账（云闪付）', '小额云闪付消费不能被误归一')
   assert.equal(rows[2].direction, 'expense', '小额云闪付消费方向不能变')

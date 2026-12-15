@@ -198,19 +198,19 @@ try {
   const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
   fs.writeFileSync(path.join(TMP, 'audit-en.png'), Buffer.from(shot.result.data, 'base64'))
 
-  // 导入时命中家庭名单的行也要留痕
+  // 导入时命中白名单的行也要留痕
   await evaluate(`localStorage.setItem('yf-lang','zh'); true`)
   await navigate('/rules')
   const addedFamily = await evaluate(`(() => {
-    const input = [...document.querySelectorAll('input')].find(x => x.placeholder.includes('添加新成员'));
+    const input = [...document.querySelectorAll('input')].find(x => x.placeholder.includes('添加新名称'));
     if (!input) return false;
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     setter.call(input, '妈妈'); input.dispatchEvent(new Event('input', { bubbles: true }));
     const btn = input.parentElement.querySelector('button');
     if (!btn) return false; btn.click(); return true;
   })()`)
-  assert.ok(addedFamily, '未找到家庭名单输入框')
-  assert.ok(await waitFor('document.body.innerText.includes("妈妈")'), '家庭成员未添加')
+  assert.ok(addedFamily, '未找到白名单输入框')
+  assert.ok(await waitFor('document.body.innerText.includes("妈妈")'), '白名单成员未添加')
 
   const csvPath = path.join(TMP, 'alipay.csv')
   fs.writeFileSync(csvPath, '\ufeff交易时间,交易对方,商品说明,金额,交易分类,收/付款方式,交易状态,交易订单号,收/支\n2026-04-01 10:00:00,妈妈,家庭转账,66.00,转账,余额,交易成功,FAM001,支出\n2026-04-02 10:00:00,商店,购物,33.00,数码,余额,交易成功,SHOP001,支出\n', 'utf8')
@@ -241,16 +241,16 @@ try {
   }
   assert.ok(await waitFor('document.body.innerText.includes("导入完成")'), '导入未完成')
   await navigate('/audit')
-  assert.ok(await waitFor('!!document.querySelector(\'tr[data-group="妈妈"]\')'), '导入时的家庭内部往来未生成分组')
+  assert.ok(await waitFor('!!document.querySelector(\'tr[data-group="妈妈"]\')'), '导入时的白名单忽略未生成分组')
   assert.ok(await expandGroup('妈妈'), '未找到妈妈处理记录分组')
-  assert.ok(await waitFor('!!document.querySelector("[data-log-id]")'), '家庭分组未展开')
+  assert.ok(await waitFor('!!document.querySelector("[data-log-id]")'), '白名单分组未展开')
   const importGroup = await evaluate(`document.querySelector('tr[data-group="妈妈"]')?.textContent || ""`)
   const importAudit = await evaluate('document.querySelector("[data-log-id]")?.textContent || ""')
-  assert.ok(importGroup.includes('妈妈'), '台账分组缺少被忽略的家庭成员')
-  assert.ok(importAudit.includes('家庭内部往来忽略'), '台账缺少家庭忽略动作')
-  assert.ok(importAudit.includes('导入') || importAudit.includes('按家庭名单'), `台账缺少导入来源原因: ${importAudit}`)
+  assert.ok(importGroup.includes('妈妈'), '台账分组缺少被忽略的白名单账户')
+  assert.ok(importAudit.includes('白名单命中忽略'), '台账缺少白名单忽略动作')
+  assert.ok(importAudit.includes('导入') || importAudit.includes('白名单命中'), `台账缺少导入来源原因: ${importAudit}`)
 
-  console.log('Audit browser check passed: manual ignore → ¥600 to ¥400 → log → locate → undo → ¥600; import family-ignore logged')
+  console.log('Audit browser check passed: manual ignore → ¥600 to ¥400 → log → locate → undo → ¥600; import whitelist-ignore logged')
   console.log('Screenshot:', path.join(TMP, 'audit-en.png'))
 } finally {
   if (ws) ws.close()

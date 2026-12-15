@@ -32,7 +32,7 @@ const ACTION_LABEL: Record<string, string> = {
   cross_dedup_restore: '撤销去重',
   internal_transfer: '内部转账归一',
   internal_transfer_restore: '撤销内部转账归一',
-  family_ignore: '家庭内部往来忽略',
+  family_ignore: '白名单命中忽略',
   reclassify: '重分类',
   delete: '删除流水',
   batch_delete: '删除批次',
@@ -142,7 +142,7 @@ export default function AuditPage() {
     if (g.manual) parts.push(`${t('手动')} ${g.manual}`)
     if (g.refund) parts.push(`${t('退款处理')} ${g.refund}`)
     if (g.dedup) parts.push(`${t('跨平台去重')} ${g.dedup}`)
-    if (g.family) parts.push(`${t('家庭内部往来忽略')} ${g.family}`)
+    if (g.family) parts.push(`${t('白名单命中忽略')} ${g.family}`)
     if (g.deletes) parts.push(`${t('删除')} ${g.deletes}`)
     return parts.length ? parts.join(' · ') : '-'
   }
@@ -152,7 +152,7 @@ export default function AuditPage() {
       <div className="flex items-center justify-between flex-wrap gap-3 mb-4">
         <div>
           <h1 className="text-2xl font-bold">{t('处理记录')}</h1>
-          <div className="text-xs text-muted mt-1">{t('每一次修改、忽略、人工标记都留痕；报表只统计真实收支，不把退款和家庭内部往来算成收入。')}</div>
+          <div className="text-xs text-muted mt-1">{t('每一次修改、忽略、人工标记都留痕；报表只统计真实收支，不把退款和白名单命中往来算成收入。')}</div>
         </div>
         <button className="btn flex items-center gap-2" onClick={() => { load(); for (const cp of openedGroups) void loadGroupRows(cp) }}>
           <RefreshCw size={14} />{t('刷新')}
@@ -166,7 +166,7 @@ export default function AuditPage() {
         <div className="card"><div className="text-muted text-xs mb-1">{t('人工标记')}</div><div className="text-2xl font-bold text-amber">{manualCount}</div></div>
         <div className="card"><div className="text-muted text-xs mb-1">{t('退款处理')}</div><div className="text-2xl font-bold text-accent2">{refundCount}</div></div>
         <div className="card"><div className="text-muted text-xs mb-1">{t('跨平台去重')}</div><div className="text-2xl font-bold text-blue">{counts.get('cross_dedup') ?? 0}</div></div>
-        <div className="card"><div className="text-muted text-xs mb-1">{t('家庭内部往来忽略')}</div><div className="text-2xl font-bold text-blue">{counts.get('family_ignore') ?? 0}</div></div>
+        <div className="card"><div className="text-muted text-xs mb-1">{t('白名单命中忽略')}</div><div className="text-2xl font-bold text-blue">{counts.get('family_ignore') ?? 0}</div></div>
         <div className="card"><div className="text-muted text-xs mb-1">{t('内部转账归一')}</div><div className="text-2xl font-bold text-blue">{counts.get('internal_transfer') ?? 0}</div></div>
       </div>
 

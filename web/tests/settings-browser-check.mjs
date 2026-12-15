@@ -159,9 +159,9 @@ try {
     assert.ok(!bodyText.includes(gone), `仍显示种子区块内容: ${gone}`)
   }
   assert.ok(bodyText.includes('导出为 ZIP 压缩包'), '迁移说明未强调 ZIP 压缩包')
-  assert.ok(bodyText.includes('家庭名单'), '迁移说明未提到家庭名单')
+  assert.ok(bodyText.includes('白名单'), '迁移说明未提到白名单')
 
-  // 2. 导出：单个 JSON，文件名用户友好，内容含流水/分类/家庭名单
+  // 2. 导出：单个 JSON，文件名用户友好，内容含流水/分类/白名单
   await evaluate(`(() => {
     window.__download = null;
     const origClick = HTMLAnchorElement.prototype.click;
@@ -193,7 +193,7 @@ print(json.dumps({'app':m['app'],'kind':m['kind'],'entries':m['summary'].get('en
   assert.equal(zipInfo.app, 'flow-analyzer')
   assert.equal(zipInfo.kind, 'database-snapshot')
   assert.equal(zipInfo.entries, 2)
-  assert.equal(zipInfo.family, 1, '快照未包含家庭成员')
+  assert.equal(zipInfo.family, 1, '快照未包含白名单')
   assert.equal(zipInfo.categories, 2, '快照未包含分类')
   assert.ok(zipInfo.has_db, 'ZIP 缺少原始 SQLite 数据')
   assert.ok(zipInfo.packed < zipInfo.raw, `ZIP 未压缩数据库: ${zipInfo.packed} / ${zipInfo.raw}`)

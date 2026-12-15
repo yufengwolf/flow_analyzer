@@ -296,19 +296,26 @@ export async function deleteKeyword(id: number): Promise<void> {
   await db.save()
 }
 
-export async function addFamilyAccount(name: string): Promise<void> {
+// 白名单。内部表名 family_accounts 保留是为了兼容历史数据库和快照导出，不影响页面的「白名单」叫法。
+export async function addWhitelistEntry(name: string): Promise<void> {
   const db = await getDB()
   db.run('INSERT OR IGNORE INTO family_accounts(name) VALUES (?)', [name])
   await db.save()
 }
 
-export async function deleteFamilyAccount(id: number): Promise<void> {
+export async function deleteWhitelistEntry(id: number): Promise<void> {
   const db = await getDB()
+  const rows = db.exec('SELECT name FROM family_accounts WHERE id = ?', [id]) as { name: string }[]
+  const name = rows[0]?.name
   db.run('DELETE FROM family_accounts WHERE id = ?', [id])
+  // 名字若来自 seeds 文件，标记掉，避免以后改私有种子时又被补回来
+  if (name) {
+    db.run("INSERT OR REPLACE INTO app_meta(key, value) VALUES (?, 'removed')", [`whitelist_seed:${name}`])
+  }
   await db.save()
 }
 
-export async function listFamilyAccounts(): Promise<{ id: number; name: string }[]> {
+export async function listWhitelistEntries(): Promise<{ id: number; name: string }[]> {
   const db = await getDB()
   return db.exec('SELECT * FROM family_accounts ORDER BY name') as { id: number; name: string }[]
 }

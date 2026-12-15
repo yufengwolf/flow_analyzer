@@ -1,7 +1,7 @@
 // 种子数据 —— 从 /seeds/*.json 加载（Vite 会把根 seeds/ 自动拷贝到 public/seeds/）
-// keywords.json 是仓库内的系统基线；keywords.user.json 是本地私有补充（被 .gitignore 排除，不进仓库 / 不上传）。
-// 两者在加载时合并成同一棵分类树，之后和原来完全一样：首次运行播种进数据库，
-// 运行时一律以数据库为准，页面上照常增删改，导入导出也照常包含这些分类。
+// keywords.json / family_accounts.json 是仓库内的系统基线；对应的 *.user.json 是本地私有补充
+// （被 .gitignore 排除，不进仓库 / 不上传）。加载时分别合并成同一棵分类树和同一份白名单，
+// 之后和原来完全一样：播种进数据库，运行时一律以数据库为准，页面上照常增删改，导入导出照常包含。
 
 type KeywordTree = Record<string, Record<string, string[]> | string[]>
 
@@ -9,7 +9,8 @@ interface Seeds {
   // 一级 -> 二级 -> 关键词；默认关键词在「未分类」下，键顺序即一级显示顺序
   keywords: KeywordTree
   channels: Set<string>
-  familyAccounts: string[]
+  // 白名单：命中即忽略的对方名；系统基线在前，本地私有补充在后
+  whitelist: string[]
 }
 
 let _cached: Seeds | null = null
@@ -37,6 +38,16 @@ export function mergeKeywordTrees(system: KeywordTree, user: KeywordTree): Keywo
   return out
 }
 
+/** 合并白名单：系统基线在前、本地补充在后，去重且不去改入参 */
+export function mergeWhitelist(system: string[] | null | undefined, user: string[] | null | undefined): string[] {
+  const out: string[] = []
+  for (const raw of [...(system ?? []), ...(user ?? [])]) {
+    const name = String(raw ?? '').trim()
+    if (name && !out.includes(name)) out.push(name)
+  }
+  return out
+}
+
 async function fetchJson(url: string): Promise<unknown | null> {
   const res = await fetch(url)
   if (res.status === 404) return null
@@ -46,16 +57,17 @@ async function fetchJson(url: string): Promise<unknown | null> {
 
 export async function loadSeeds(): Promise<Seeds> {
   if (_cached) return _cached
-  const [kws, userKws, chans, fams] = await Promise.all([
+  const [kws, userKws, chans, fams, userFams] = await Promise.all([
     fetchJson('/seeds/keywords.json'),
     fetchJson('/seeds/keywords.user.json'),
     fetchJson('/seeds/channels.json'),
     fetchJson('/seeds/family_accounts.json'),
+    fetchJson('/seeds/family_accounts.user.json'),
   ])
   _cached = {
     keywords: mergeKeywordTrees((kws ?? {}) as KeywordTree, (userKws ?? {}) as KeywordTree),
     channels: new Set((chans as string[] | null) ?? []),
-    familyAccounts: (fams as string[] | null) ?? [],
+    whitelist: mergeWhitelist(fams as string[] | null, userFams as string[] | null),
   }
   return _cached
 }

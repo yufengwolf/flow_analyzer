@@ -171,17 +171,17 @@ export default function ImportPage() {
         ])
         // 导入时就被判为忽略 / 转账的行也留痕，避免「为什么这笔没算进报表」无从回溯
         if (row.direction === 'ignore' || row.direction === 'transfer') {
-          const byFamily = row.raw_json.__classify_ignored_by === 'family'
+          const byWhitelist = row.raw_json.__classify_ignored_by === 'family'
           logChange(db, {
-            action: byFamily ? 'family_ignore' : 'reclassify',
+            action: byWhitelist ? 'family_ignore' : 'reclassify',
             entry: {
               id: entryId, occurred_at: row.occurred_at, counterparty: row.counterparty,
               direction: row.direction, amount: row.amount, category: row.category, subcategory: row.subcategory,
             },
             before: { direction: 'expense', amount: row.amount },
             after: { direction: row.direction, amount: row.amount, category: row.category, subcategory: row.subcategory },
-            reason: byFamily
-              ? '家庭成员内部往来，按家庭名单忽略，不计入收支'
+            reason: byWhitelist
+              ? '白名单命中，按规则忽略，不计入收支'
               : row.direction === 'ignore' ? '导入时按交易状态忽略，不计入收支' : '导入时按规则标记为转账',
             detail: JSON.stringify({ source: 'import', batchId, filename: f.label }),
           })
@@ -219,7 +219,7 @@ export default function ImportPage() {
       dedupeMsg = ' · 跨平台去重失败（可在处理记录中查看）'
     }
 
-    // 内部转账配对：银行把支付渠道写成对方户名时，用对面家庭成员流水归一
+    // 内部转账配对：银行把支付渠道写成对方户名时，用对面白名单账户流水归一
     let transferMsg = ''
     try {
       const tr = await reconcileInternalTransfers()

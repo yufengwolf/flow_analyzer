@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Plus, Minus, Home, RefreshCw, Pencil, Trash2, Download, Upload, Database, ChevronDown, ChevronRight, FileText, User } from 'lucide-react'
 import {
   listKeywords, addKeyword, deleteKeyword,
-  listFamilyAccounts, addFamilyAccount, deleteFamilyAccount,
+  listWhitelistEntries, addWhitelistEntry, deleteWhitelistEntry,
   listBatches, listEntriesByBatch, deleteBatch, countEntries,
   type CategoryKeywordRow,
 } from '@/core/ledger'
@@ -36,12 +36,12 @@ export default function RulesPage() {
   const [cats, setCats] = useState<CategoryRow[]>([])
   const [subs, setSubs] = useState<SubcategoryRow[]>([])
   const [keywords, setKeywords] = useState<CategoryKeywordRow[]>([])
-  const [families, setFamilies] = useState<{ id: number; name: string }[]>([])
+  const [whitelistEntries, setWhitelistEntries] = useState<{ id: number; name: string }[]>([])
   const [selectedPrimary, setSelectedPrimary] = useState<string | null>(null)
   const [selectedSecondary, setSelectedSecondary] = useState<string>(RESERVED_SECONDARY)
   const [newKeyword, setNewKeyword] = useState('')
   const [newKeywordWeak, setNewKeywordWeak] = useState(false)
-  const [newFamily, setNewFamily] = useState('')
+  const [newWhitelistName, setNewWhitelistName] = useState('')
   const [applying, setApplying] = useState(false)
   const [result, setResult] = useState<ReclassifyResult | null>(null)
   const [onlyIgnored, setOnlyIgnored] = useState(false)
@@ -60,10 +60,10 @@ export default function RulesPage() {
   const [restoring, setRestoring] = useState(false)
 
   const refresh = async () => {
-    const [c, k, f] = await Promise.all([listCategories(), listKeywords(), listFamilyAccounts()])
+    const [c, k, f] = await Promise.all([listCategories(), listKeywords(), listWhitelistEntries()])
     setCats(c)
     setKeywords(k)
-    setFamilies(f)
+    setWhitelistEntries(f)
     setSelectedPrimary(prev => (prev && c.some(x => x.name === prev) ? prev : (c[0]?.name ?? null)))
     try {
       setCount(await countEntries())
@@ -192,17 +192,17 @@ export default function RulesPage() {
     await refresh()
   }
 
-  // ===== 家庭名单 =====
-  const doAddFamily = async () => {
-    if (!newFamily.trim()) return
-    await addFamilyAccount(newFamily.trim())
-    setNewFamily('')
+  // ===== 白名单 =====
+  const doAddWhitelist = async () => {
+    if (!newWhitelistName.trim()) return
+    await addWhitelistEntry(newWhitelistName.trim())
+    setNewWhitelistName('')
     await refresh()
   }
 
-  const doDeleteFamily = async (id: number) => {
-    await deleteFamilyAccount(id)
-    setFamilies(prev => prev.filter(f => f.id !== id)) // 立即更新界面，不等 refresh
+  const doDeleteWhitelist = async (id: number) => {
+    await deleteWhitelistEntry(id)
+    setWhitelistEntries(prev => prev.filter(f => f.id !== id)) // 立即更新界面，不等 refresh
     await refresh()
   }
 
@@ -228,7 +228,7 @@ export default function RulesPage() {
       : result.changes
   }, [result, onlyIgnored])
 
-  // ===== 账单数据导入 / 导出：一个文件带走全部数据（流水 + 分类配置 + 家庭名单 + 处理记录） =====
+  // ===== 账单数据导入 / 导出：一个文件带走全部数据（流水 + 分类配置 + 白名单 + 处理记录） =====
   const dateTag = () => new Date().toISOString().slice(0, 10)
 
   const doExport = async () => {
@@ -318,7 +318,7 @@ export default function RulesPage() {
           className="btn-primary btn flex items-center gap-2 self-start whitespace-nowrap"
           onClick={doReclassify}
           disabled={applying}
-          title={t("按当前关键词和家庭名单重新分类全部历史流水")}
+          title={t("按当前关键词和白名单重新分类全部历史流水")}
         >
           <RefreshCw size={14} className={applying ? 'animate-spin' : ''} />
           {applying ? '重算中…' : '重新应用规则'}
@@ -540,36 +540,36 @@ export default function RulesPage() {
         </div>
       )}
 
-      {/* 家庭名单 */}
+      {/* 白名单 */}
       <div className="card">
         <div className="flex items-center gap-2 mb-3">
           <Home size={16} className="text-accent" />
-          <div className="font-semibold">{t("家庭名单（匹配即忽略）")}</div>
+          <div className="font-semibold">{t("白名单（匹配即忽略）")}</div>
         </div>
         <div className="text-xs text-muted mb-4">
-          {t("对方账户命中这里的名字时，该笔账单会被自动标记为「忽略」（direction=ignore）。例如账户 A 转账给账户 B，两条都要忽略。需填写对方账户全名（含别名后缀）。")}
+          {t("对方账户命中这里的名字时，该笔账单会被自动标记为「忽略」（direction=ignore）。例如账户 A 转账给账户 B，两条都要忽略。可以是家庭成员、自己的其他账户或常来往的对手，需填写对方账户全名（含别名后缀）。")}
         </div>
         <div className="flex flex-wrap gap-2 mb-4">
-          {families.map(f => (
+          {whitelistEntries.map(f => (
             <div key={f.id} className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs bg-bg3 border border-rule">
               <span>{f.name}</span>
-              <button className="text-muted hover:text-accent2" onClick={() => doDeleteFamily(f.id)} title={t("删除")}>
+              <button className="text-muted hover:text-accent2" onClick={() => doDeleteWhitelist(f.id)} title={t("删除")}>
                 <Minus size={10} />
               </button>
             </div>
           ))}
-          {families.length === 0 && <span className="text-xs text-muted">{t("（暂无家庭名单）")}</span>}
+          {whitelistEntries.length === 0 && <span className="text-xs text-muted">{t("（暂无白名单）")}</span>}
         </div>
         <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full sm:w-auto min-w-0">
           <input
             type="text"
-            value={newFamily}
-            onChange={e => setNewFamily(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && doAddFamily()}
-            placeholder={t("添加新成员（对方账户全名）")}
+            value={newWhitelistName}
+            onChange={e => setNewWhitelistName(e.target.value)}
+            onKeyDown={e => e.key === 'Enter' && doAddWhitelist()}
+            placeholder={t("添加新名称（对方账户全名）")}
             className="w-full sm:w-[200px] min-w-0"
           />
-          <button className="btn-primary btn whitespace-nowrap" onClick={doAddFamily} disabled={!newFamily.trim()}>
+          <button className="btn-primary btn whitespace-nowrap" onClick={doAddWhitelist} disabled={!newWhitelistName.trim()}>
             <Plus size={14} /> {t("添加")}
           </button>
         </div>
@@ -582,13 +582,13 @@ export default function RulesPage() {
           <div className="font-semibold">{t("导入 / 导出账单数据")}</div>
         </div>
         <div className="text-xs text-muted mb-4">
-          {t("导出为 ZIP 压缩包（自动压缩，体积更小），导入时自动解压；一个文件包含流水、批次、分类、关键词、家庭名单和处理记录。在另一台设备或手机浏览器打开本站导入即可全部恢复。")}
+          {t("导出为 ZIP 压缩包（自动压缩，体积更小），导入时自动解压；一个文件包含流水、批次、分类、关键词、白名单和处理记录。在另一台设备或手机浏览器打开本站导入即可全部恢复。")}
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs mb-4">
           <div className="bg-bg3 rounded px-2 py-1.5">{t("流水")} <strong className="text-ink">{dbInfo?.entries ?? count}</strong></div>
           <div className="bg-bg3 rounded px-2 py-1.5">{t("批次")} <strong className="text-ink">{dbInfo?.batches ?? batchCount}</strong></div>
           <div className="bg-bg3 rounded px-2 py-1.5">{t("关键词")} <strong className="text-ink">{dbInfo?.keywords ?? '-'}</strong></div>
-          <div className="bg-bg3 rounded px-2 py-1.5">{t("家庭成员")} <strong className="text-ink">{dbInfo?.familyAccounts ?? '-'}</strong></div>
+          <div className="bg-bg3 rounded px-2 py-1.5">{t("白名单")} <strong className="text-ink">{dbInfo?.familyAccounts ?? '-'}</strong></div>
         </div>
         <div className="flex gap-2 flex-wrap">
           <button className="btn-primary btn" onClick={doExport}>
@@ -640,7 +640,7 @@ export default function RulesPage() {
         {showBatchDelete && (
           <div className="mt-4 border-t border-rule pt-4">
             <div className="text-xs text-muted mb-3">
-              {t("选择一份已导入的账单删除：该批次的流水会一起清除，分类规则和家庭成员不受影响。")}
+              {t("选择一份已导入的账单删除：该批次的流水会一起清除，分类规则和白名单不受影响。")}
             </div>
             {batchMsg && (
               <div className="mb-3 p-2 rounded-md border border-accent/40 bg-accent/10 text-xs">{batchMsg}</div>

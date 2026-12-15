@@ -2,7 +2,7 @@
 // 1. 一级分类：首次播种 seeds/keywords.json 的键（顺序即显示顺序），之后完全由用户维护
 // 2. 二级分类：默认只有「未分类」桶，其余由用户或 seeds 里的二级键决定
 // 3. 系统关键词：按 seeds 里的「一级/二级」播种
-// 4. 家庭名单：仅首次播种
+// 4. 白名单：系统种子 + 本地私有种子，按快照幂等增量同步（页面删过的名字不会被重新加回）
 
 import { getDB } from './storage'
 import { loadSeeds } from './taxonomy'
@@ -118,17 +118,20 @@ export async function ensureSeeded(): Promise<void> {
     [RESERVED_SECONDARY],
   )
 
-  // 5. 家庭名单（仅首次）：种子已清空，不再预置「爸爸 / 妈妈」
-  if (firstRun) {
-    for (const name of seeds.familyAccounts) {
-      db.run('INSERT OR IGNORE INTO family_accounts(name) VALUES (?)', [name])
-    }
-  }
-
-  // 5.5 一次性迁移：移除老版本预置的默认成员；之后用户自己添加的同名成员不再被清理
+  // 5. 一次性迁移：移除老版本预置的默认成员；之后用户自己添加的同名成员不再被清理。
+  //    必须放在种子同步之前，避免新库里私有白名单恰好含「爸爸 / 妈妈」时被误删。
   if (!meta('family_defaults_removed_v1')) {
     db.run(`DELETE FROM family_accounts WHERE name IN ('爸爸', '妈妈')`)
     setMeta('family_defaults_removed_v1', new Date().toISOString())
+  }
+
+  // 5.5 白名单：系统 family_accounts.json + 本地私有 family_accounts.user.json 合并后增量同步。
+  //     每个种子名字用 app_meta 记一次「已处理」：页面删掉后改标记，之后改私有文件也不会被重新加回。
+  for (const name of seeds.whitelist) {
+    const seedKey = `whitelist_seed:${name}`
+    if (meta(seedKey)) continue
+    db.run('INSERT OR IGNORE INTO family_accounts(name) VALUES (?)', [name])
+    setMeta(seedKey, 'seeded')
   }
 
   if (firstRun) setMeta('seeded_at', new Date().toISOString())

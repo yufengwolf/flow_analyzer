@@ -4,7 +4,7 @@
 
 ```
 flow-analyzer/
-├── seeds/     🟢 种子数据（JSON 单源：分类/关键词/渠道/家庭名单）
+├── seeds/     🟢 种子数据（JSON 单源：分类/关键词/渠道/白名单）
 ├── py/        🟡 Python + FastAPI + SQLAlchemy + SQLite（需要后端 / 本地跑）
 └── web/       🔵 React + Vite + Tailwind + sql.js（纯静态，上 Cloudflare Pages）
 ```
@@ -19,7 +19,9 @@ flow-analyzer/
 | `keywords.user.json` | 本地私有分类（`.gitignore` 排除，不进仓库 / 不上传）；结构同 `keywords.json`，仅用于自己部署时追加个人分类；不存在时自动忽略 |
 | `keywords.user.example.json` | 示例，供复制成 `keywords.user.json` 后修改 |
 | `channels.json` | 消费渠道列表 |
-| `family_accounts.json` | 家庭名单（匹配即忽略） |
+| `family_accounts.json` | 仓库内白名单基线（对方命中即忽略，不限于家庭成员） |
+| `family_accounts.user.json` | 本地私有白名单（`.gitignore` 排除，不进仓库 / 不上传）；格式同 `family_accounts.json`，仅用于自己部署时追加名字；不存在时自动忽略 |
+| `family_accounts.user.example.json` | 示例，供复制成 `family_accounts.user.json` 后修改 |
 
 ### py/ — Python 版
 
@@ -58,7 +60,8 @@ npm run build     # 产出 dist/，直接扔 Cloudflare Pages
 - `keywords.user.json`：本地私有补充（不会进入仓库 / 上传），结构与 `keywords.json` 相同；构建时和 `keywords.json` 合并成同一份种子，你自己的分类就混在里面，运行起来和页面上加的没有区别
 - 运行时分类、页面增删改、导入导出都只认浏览器数据库这一份；不要把个人分类写进仓库的 `keywords.json`
 - `channels.json`：每次启动实时读取，改完重启即生效
-- `family_accounts.json`：仅首次播种
+- `family_accounts.json`：仓库内白名单基线；`family_accounts.user.json`：本地私有补充（不会进入仓库 / 上传）。两份按「系统在前、私有在后」合并，启动/构建时播种进数据库，页面照常增删改；修改私有文件后重启 dev / 重新构建，下次打开页面会增量补进缺失的名字，页面删过的名字不会被种子反复加回
+- 白名单在页面上叫「白名单」（匹配即忽略）；数据库表名、快照字段仍沿用历史名称 `family_accounts`，保证老库和旧导出文件兼容
 - web 版由 `vite.config.ts` 的 `copy-seeds` 插件在 dev / build 时拷贝到 `public/seeds/`
 
 ## 部署

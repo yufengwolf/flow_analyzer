@@ -1,5 +1,5 @@
 // 分类引擎 —— 等价 Python core/classify.py
-// 规则来源：数据库 category_keywords / family_accounts（规则页维护的就是这两张表）
+// 规则来源：数据库 category_keywords / family_accounts（白名单；规则页维护的就是这两张表）
 // 分类唯一来源：数据库里的关键词 + seeds/keywords.json（平台原分类已并入关键词）
 
 import type { ParsedRow } from './parsers/detect'
@@ -38,7 +38,7 @@ export function stripWeakKeyword(word: string): string {
 
 export interface Rules {
   keywords: RuleKeyword[]
-  family: Set<string>
+  whitelist: Set<string>
   channels: Set<string>
   categories: Set<string>
 }
@@ -62,7 +62,7 @@ export async function loadRules(): Promise<Rules> {
       WHERE COALESCE(origin, 'system') != 'hidden'
       ORDER BY category, sort, id`,
   ) as { category: string; word: string; origin: string; sort: number; id: number }[]
-  const fam = db.exec('SELECT name FROM family_accounts') as { name: string }[]
+  const whitelistRows = db.exec('SELECT name FROM family_accounts') as { name: string }[]
   const catRows = db.exec('SELECT name, sort FROM categories ORDER BY sort, id') as {
     name: string; sort: number
   }[]
@@ -90,7 +90,7 @@ export async function loadRules(): Promise<Rules> {
           id: Number(r.id) || 0,
         }
       }),
-    family: new Set(fam.map(r => r.name).filter(Boolean)),
+    whitelist: new Set(whitelistRows.map(r => r.name).filter(Boolean)),
     channels: seeds.channels,
     categories: new Set(catRows.map(r => r.name)),
   }
@@ -190,11 +190,12 @@ export function classifyRow(row: ParsedRow, rules: Rules): ParsedRow {
     return row
   }
 
-  // 2. 家庭名单 → ignore（内部往来不计收支，导入时就留原因）
-  if (row.counterparty && rules.family.has(row.counterparty)) {
+  // 2. 白名单 → ignore（内部往来不计收支，导入时就留原因）
+  if (row.counterparty && rules.whitelist.has(row.counterparty)) {
     row.direction = 'ignore'
     row.category = 'ignore'
     row.subcategory = ''
+    // 标记值 family 保留，兼容历史导入数据和处理记录筛选
     row.raw_json.__classify_ignored_by = 'family'
     return row
   }
@@ -350,14 +351,14 @@ export async function reclassifyAll(): Promise<ReclassifyResult> {
       'UPDATE ledger_entries SET category = ?, subcategory = ?, direction = ? WHERE id = ?',
       [newCat, newSub, newDir, entry.id],
     )
-    const isFamily = rules.family.has(entry.counterparty || '')
+    const inWhitelist = rules.whitelist.has(entry.counterparty || '')
     logChange(db, {
-      action: newDir === 'ignore' && isFamily ? 'family_ignore' : 'reclassify',
+      action: newDir === 'ignore' && inWhitelist ? 'family_ignore' : 'reclassify',
       entry,
       before: { direction: oldDir, amount: Number(entry.amount), category: oldCat, subcategory: oldSub },
       after: { direction: newDir, amount: Number(entry.amount), category: newCat, subcategory: newSub },
-      reason: isFamily && newDir === 'ignore'
-        ? '家庭成员内部往来，按家庭名单忽略，不计入收支'
+      reason: inWhitelist && newDir === 'ignore'
+        ? '白名单命中，按规则忽略，不计入收支'
         : '按规则重新分类',
       detail: JSON.stringify({ source: 'reclassify' }),
     })

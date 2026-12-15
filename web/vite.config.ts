@@ -11,8 +11,11 @@ const seedsPlugin = () => ({
     const dst = resolve(__dirname, 'public', 'seeds')
     if (existsSync(src)) {
       mkdirSync(dst, { recursive: true })
-      // keywords.user.json 是本地私有文件：存在时随本地 dev/build 一起加载，但不会被提交或上传
-      for (const f of ['keywords.json', 'keywords.user.json', 'channels.json', 'family_accounts.json']) {
+      // *.user.json 是本地私有文件：存在时随本地 dev/build 一起加载，但不会被提交或上传
+      for (const f of [
+        'keywords.json', 'keywords.user.json',
+        'channels.json', 'family_accounts.json', 'family_accounts.user.json',
+      ]) {
         const from = resolve(src, f)
         if (existsSync(from)) cpSync(from, resolve(dst, f))
       }
