@@ -29,6 +29,7 @@ function sourceLabel(src: string): string {
   if (v === 'wechat' || v === '微信') return '微信'
   if (v === 'jd' || v === '京东') return '京东'
   if (v === 'abc' || v === '农业银行') return '农业银行'
+  if (v === 'icbc' || v === '工商银行') return '工商银行'
   return src || '-'
 }
 function allSourceLabels(sources: string | undefined): string {

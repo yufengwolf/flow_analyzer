@@ -4,6 +4,7 @@
 import { read, utils } from 'xlsx'
 import { PLATFORMS, matchParser, parseRows, type ParsedRow, type PlatformSpec } from './spec'
 import { ABC_LABEL, ABC_SOURCE, parseAbcPdf, type BalanceCheck } from './abcPdf'
+import { ICBC_LABEL, ICBC_SOURCE, parseIcbcPdf } from './icbcPdf'
 
 export interface ParseResult {
   source: string | null
@@ -144,7 +145,8 @@ export async function detectAndParse(
 ): Promise<ParseResult> {
   if (filename.toLowerCase().endsWith('.pdf')) {
     try {
-      const parsed = await parseAbcPdf(buffer)
+      // pdfjs 会转移 ArrayBuffer；两次尝试必须用独立副本，否则第二次拿到 detached buffer
+      const parsed = await parseAbcPdf(buffer.slice(0))
       return {
         source: ABC_SOURCE,
         label: ABC_LABEL,
@@ -154,10 +156,23 @@ export async function detectAndParse(
         rows: parsed.rows,
         balanceCheck: parsed.balanceCheck,
       }
-    } catch (e: any) {
-      return {
-        source: null, label: '', filename, columns: [], skipped: 0, rows: [],
-        message: String(e?.message ?? e),
+    } catch (abcError: any) {
+      try {
+        const parsed = await parseIcbcPdf(buffer.slice(0))
+        return {
+          source: ICBC_SOURCE,
+          label: ICBC_LABEL,
+          filename,
+          columns: ['交易日期', '交易时间', '账号', '储种', '序号', '币种', '钞汇', '摘要', '地区', '收入/支出金额', '余额', '对方户名', '对方账号', '渠道'],
+          skipped: 0,
+          rows: parsed.rows,
+          balanceCheck: parsed.balanceCheck,
+        }
+      } catch (icbcError: any) {
+        return {
+          source: null, label: '', filename, columns: [], skipped: 0, rows: [],
+          message: `未识别为农业银行/工商银行交易明细：${String(abcError?.message ?? abcError)}；${String(icbcError?.message ?? icbcError)}`,
+        }
       }
     }
   }

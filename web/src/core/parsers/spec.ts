@@ -130,7 +130,7 @@ export function computeFingerprint(input: FingerprintInput): string {
   const party = normalize(input.counterparty)
   const desc = normalize(input.description)
   // 京东同订单多行、农行日志号重复（结息/利息税行都是 0000000001）都按整行区分
-  if (source === 'jd' || source === 'abc') {
+  if (source === 'jd' || source === 'abc' || source === 'icbc') {
     return crypto.SHA256(`v2|${source}|${orderId}|${canonicalRaw(input.raw_json)}`).toString()
   }
   if (orderId) {

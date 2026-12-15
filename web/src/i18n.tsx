@@ -56,7 +56,7 @@ const DICT: Record<string, Partial<Record<Lang, string>>> = {
   "支持 .xlsx / .xlsm / .csv，可多选": { en: "Supports .xlsx / .xlsm / .csv, multiple files allowed" },
   "支持 .xlsx / .xlsm / .csv / .pdf，可多选": { en: "Supports .xlsx / .xlsm / .csv / .pdf, multiple files allowed" },
   "支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv），可自动识别平台。可单文件多选，也可直接选文件夹批量导入。": { en: "Supports Alipay / WeChat / JD exports (.xlsx / .csv) with automatic platform detection. Select multiple files or a whole folder." },
-  "支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv）及农业银行 PDF 明细，可自动识别平台。可单文件多选，也可直接选文件夹批量导入。": { en: "Supports Alipay / WeChat / JD exports (.xlsx / .csv) and Agricultural Bank of China PDF statements. Platform is detected automatically. Select multiple files or a whole folder." },
+  "支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv）及农业银行 / 工商银行 PDF 明细，可自动识别平台。可单文件多选，也可直接选文件夹批量导入。": { en: "Supports Alipay / WeChat / JD exports (.xlsx / .csv) and ICBC / ABC PDF statements. Platform is detected automatically. Select multiple files or a whole folder." },
   "收入": { en: "Income" },
   "数据备份 / 恢复": { en: "Backup / restore" },
   "新忽略": { en: "New ignore" },

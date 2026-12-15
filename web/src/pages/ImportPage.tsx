@@ -250,7 +250,7 @@ export default function ImportPage() {
   return (
     <div className="px-[5%] py-6">
       <h1 className="text-2xl font-bold mb-1">{t("📥 导入账单")}</h1>
-      <p className="text-muted mb-6">{t("支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv）及农业银行 PDF 明细，可自动识别平台。可单文件多选，也可直接选文件夹批量导入。")}</p>
+      <p className="text-muted mb-6">{t("支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv）及农业银行 / 工商银行 PDF 明细，可自动识别平台。可单文件多选，也可直接选文件夹批量导入。")}</p>
 
       {/* 归属人 */}
       <div className="card mb-6">

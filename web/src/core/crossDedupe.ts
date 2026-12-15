@@ -88,6 +88,7 @@ function epoch(s: string): number {
 function isBankSource(s: string): boolean {
   const v = String(s || '').toLowerCase()
   return v === 'abc' || v === '农业银行' || v === 'abc银行'
+    || v === 'icbc' || v === '工商银行' || v === 'icbc银行'
 }
 
 function isPlatformSource(s: string): boolean {
@@ -132,7 +133,7 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
     const meta = raw.__cross_dedup as DedupeMeta | undefined
     if (meta?.applied && !meta.restored && bank.direction === 'ignore') {
       result.scanned++; result.already++
-      result.details.push({ bankId: bank.id, bankTime: bank.occurred_at, amount: Number(bank.amount), summary: String(raw['交易摘要'] ?? ''), platform: meta.platform, action: 'already' })
+      result.details.push({ bankId: bank.id, bankTime: bank.occurred_at, amount: Number(bank.amount), summary: String(raw['交易摘要'] ?? raw['摘要'] ?? ''), platform: meta.platform, action: 'already' })
       continue
     }
     if (meta?.restored) { continue } // 尊重用户撤销，不再自动命中
@@ -178,7 +179,7 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
 
     if (!best) {
       result.noMatch++
-      result.details.push({ bankId: bank.id, bankTime: bank.occurred_at, amount: Number(bank.amount), summary: String(raw['交易摘要'] ?? ''), platform: bestPlatform, action: 'no-match' })
+      result.details.push({ bankId: bank.id, bankTime: bank.occurred_at, amount: Number(bank.amount), summary: String(raw['交易摘要'] ?? raw['摘要'] ?? ''), platform: bestPlatform, action: 'no-match' })
       continue
     }
 
@@ -200,7 +201,7 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
     dirty = true
     result.deduped++
     result.totalAmount += Number(bank.amount)
-    result.details.push({ bankId: bank.id, bankTime: bank.occurred_at, amount: Number(bank.amount), summary: String(raw['交易摘要'] ?? ''), platform: bestPlatform, platformId: best.id, diffSeconds: Math.round(bestDiff), action: 'deduped' })
+    result.details.push({ bankId: bank.id, bankTime: bank.occurred_at, amount: Number(bank.amount), summary: String(raw['交易摘要'] ?? raw['摘要'] ?? ''), platform: bestPlatform, platformId: best.id, diffSeconds: Math.round(bestDiff), action: 'deduped' })
   }
 
   if (dirty) await db.save()
