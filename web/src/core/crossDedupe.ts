@@ -13,8 +13,9 @@
 //   1. 银行侧 expense/income/ignore/refund 行都参与（退款入账同样是重复流水）；
 //      平台侧 alipay/wechat/douyin：expense 无条件参与，其余方向须带银行卡资金标记 ——
 //      「不计收支」的理财买入、买入退款等也是真实银行扣款，必须一并去重。
-//   2. 优先按 funding_key(银行:尾号) + 金额(分) + 时间窗(±90s) 匹配；
+//   2. 优先按 funding_key(银行:尾号) + 金额(分) + 时间窗(±300s) 匹配；
 //      尾号不同或无尾号时回退「摘要/对方命中平台关键词 + 金额 + 时间窗」。
+//      时间窗需覆盖平台记账与银行入账的分钟级延迟（实测最大 244s），见 DEDUPE_WINDOW_SECONDS。
 //   3. 平台侧优先保留（信息更全、有订单号和分类），把银行侧那笔标记为重复忽略。
 //   4. 幂等：被忽略的银行行写 raw_json.__cross_dedup，重复执行不二次处理。
 //   5. 可撤销：restoreCrossDedup(id) 恢复银行行为原方向并写 restored 标记，不再自动命中。
@@ -26,8 +27,14 @@ import { isBankSource, isPlatformSource, PLATFORM_TEXT_HINTS, sourceLabel } from
 import { toEpoch as epoch } from './parsers/shared/rules'
 import type { LedgerEntry } from './types'
 
-/** 时间差阈值：真实样本最大 15 秒，留足余量但避免误伤同金额的其他交易 */
-export const DEDUPE_WINDOW_SECONDS = 90
+/**
+ * 时间差阈值：平台「交易时间」与银行入账时间可能相差数分钟
+ * （用户实测千岛湖酒店 2778 元：支付宝 23:27:23 / 工行 23:31:27，差 244 秒）。
+ * 用真实库(12308 行)验证：300 秒能命中该笔且不误伤；600/900 秒会把一笔差 409 秒的
+ * 21.98 元小额交易也匹配进来，误伤风险高，故取 300 秒。
+ * 匹配仍要求「金额精确到分 + 卡尾号或平台关键词」双重约束，放宽时间不会单独促成匹配。
+ */
+export const DEDUPE_WINDOW_SECONDS = 300
 
 interface DedupeMeta {
   applied: true

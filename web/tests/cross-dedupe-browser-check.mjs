@@ -70,6 +70,10 @@ funding_rows = [
  # 用户实测：京东全额退款快照行必须保留原金额+备注；独立退款行忽略且说明原单保留可查
  (40,'2026-06-22 00:13:23',7499.0,'ignore','jd','京东平台商户','手机通讯',None,{'交易状态':'交易成功','金额':'7499.00(已全额退款)','__refund_snapshot':{'original':7499.0,'refunded':7499.0,'kind':'full','note':'原 ¥7499.00，已全额退款，保留原金额并忽略'}}),
  (41,'2026-06-22 00:15:55',7499.0,'ignore','jd','京东平台商户','网购',None,{'交易状态':'退款成功','金额':'7499.00'}),
+ # 用户实测：千岛湖酒店 2778，支付宝 23:27:23 / 工行 23:31:27（差 244s）。平台侧老数据无 funding，
+ # 只能靠「支付宝关键词 + 金额 + 300s 时间窗」兜底命中；银行侧尾号 1249 与平台支付方式一致。
+ (50,'2026-02-07 23:27:23',2778.0,'expense','alipay','m***2','休闲旅游',None,{'交易状态':'交易成功','交易订单号':'2026020723001118821415021556'}),
+ (51,'2026-02-07 23:31:27',2778.0,'expense','icbc','支付宝（中国）网络技术有限公司','日常购物',{'bank':'icbc','bankLabel':'工商银行','tail':'1249'},{'交易摘要':'消费','对方户名':'支付宝（中国）网络技术有限公司'}),
 ]
 for (i,t,a,d,src,cp,cat,funding,extra) in funding_rows:
  raw={'交易摘要':''}
@@ -176,14 +180,15 @@ try {
   // 报表总支出：原 7 笔中 id1/id3 两笔去重后 70.91；卡尾号用例仅 id8 银行 30 被去重（id9 平台 30 保留），
   // 异尾号 id10/11、零钱无尾号 id12/13 都不去重 → 70.91 + 30+40+40+50+50 = 280.91
   // 用户实测用例：工行支出 19993（id22）与退款入账 19993（id23）都必须被去重，否则总支出会多 19993。
+  // 千岛湖 2778：平台侧 id50 计入、银行侧 id51 被去重 → 总支出 +2778。
   const reportText = await evaluate('document.body.innerText')
-  assert.ok(reportText.includes('¥280.91'), `命中去重后总支出应为 280.91: ${reportText.slice(0, 400)}`)
+  assert.ok(reportText.includes('¥3058.91'), `命中去重后总支出应为 3058.91: ${reportText.slice(0, 400)}`)
 
   // 幂等：再次进应用不应二次改动（总支出不变）
   await navigate('/ledger')
   await navigate('/report')
   const again = await evaluate('document.body.innerText')
-  assert.ok(again.includes('¥280.91'), `幂等复跑后总支出应仍为 280.91: ${again.slice(0, 400)}`)
+  assert.ok(again.includes('¥3058.91'), `幂等复跑后总支出应仍为 3058.91: ${again.slice(0, 400)}`)
 
   // 卡尾号负向用例：直接从库读取方向，验证命中/异尾号/零钱三态
   const dirDbB64 = await evaluate(`(async () => {
@@ -195,7 +200,7 @@ try {
   fs.writeFileSync(dirDb, Buffer.from(dirDbB64, 'base64'))
   const dirPy = `import sqlite3,sys,json
 c=sqlite3.connect(sys.argv[1])
-r=c.execute("select id,direction,raw_json from ledger_entries where id in (8,9,10,11,12,13,20,21,22,23) order by id").fetchall()
+r=c.execute("select id,direction,raw_json from ledger_entries where id in (8,9,10,11,12,13,20,21,22,23,50,51) order by id").fetchall()
 print(json.dumps([[i,d,bool(json.loads(j or '{}').get('__cross_dedup',{}).get('applied'))] for i,d,j in r]))`
   const dirRes = spawnSync('C:/Users/99432/.venv/Scripts/python.exe', ['-c', dirPy, dirDb], { encoding: 'utf8' })
   assert.equal(dirRes.status, 0, dirRes.stderr)
@@ -208,6 +213,8 @@ print(json.dumps([[i,d,bool(json.loads(j or '{}').get('__cross_dedup',{}).get('a
     // 平台「不计收支」行保持原方向；工行支出与退款入账两笔都被去重。
     [20, 'ignore', false], [21, 'ignore', false],
     [22, 'ignore', true], [23, 'ignore', true],
+    // 千岛湖 2778：平台侧保留支出、银行侧差 244s 靠关键词去重
+    [50, 'expense', false], [51, 'ignore', true],
   ], `卡尾号去重三态不符: ${JSON.stringify(dirs)}`)
 
   // 银行退款窗口配对：用户样例的两笔 9991.19 → 全额抵消，方向保留一正一负（退款 income / 原支出 expense），靠元数据不计收支
@@ -321,13 +328,13 @@ print(json.dumps([[i,d,a,json.loads(j or '{}')] for i,d,a,j in r], ensure_ascii=
   assert.ok(await waitFor(`document.querySelector('[data-entry-id="1"]')?.textContent.includes('手动') || document.querySelector('[data-entry-id="1"]')?.textContent.includes('支出')`), '撤销后银行行未恢复')
   await navigate('/report')
   const afterUndo = await evaluate('document.body.innerText')
-  // 撤销后 reclaim 5.51：280.91 + 5.51 = 286.42
-  assert.ok(afterUndo.includes('¥286.42'), `撤销去重后总支出应为 286.42: ${afterUndo.slice(0, 400)}`)
+  // 撤销后 reclaim 5.51：3058.91 + 5.51 = 3064.42
+  assert.ok(afterUndo.includes('¥3064.42'), `撤销去重后总支出应为 3064.42: ${afterUndo.slice(0, 400)}`)
   // 再次进入不应把已撤销的行重新去重（restored 标记）
   await navigate('/ledger')
   await navigate('/report')
   const afterUndo2 = await evaluate('document.body.innerText')
-  assert.ok(afterUndo2.includes('¥286.42'), `撤销后复跑不应再次去重，应仍为 286.42: ${afterUndo2.slice(0, 400)}`)
+  assert.ok(afterUndo2.includes('¥3064.42'), `撤销后复跑不应再次去重，应仍为 3064.42: ${afterUndo2.slice(0, 400)}`)
 
   // 处理记录：有「跨平台重复去重」留痕
   await navigate('/audit')
