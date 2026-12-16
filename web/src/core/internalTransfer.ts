@@ -11,7 +11,7 @@
 import { getDB } from './storage'
 import { logChange } from './audit'
 import { isBankSource } from './parsers/registry'
-import { normalize } from './parsers/shared/rules'
+import { normalize, toEpoch as epoch } from './parsers/shared/rules'
 import type { LedgerEntry } from './types'
 
 export const INTERNAL_TRANSFER_WINDOW_SECONDS = 90
@@ -82,11 +82,6 @@ function signedDirection(entry: LedgerEntry, raw: Record<string, unknown>): 'inc
   if (entry.direction === 'income') return 'income'
   if (entry.direction === 'expense' || entry.direction === 'refund') return 'expense'
   return null
-}
-
-function epoch(s: string): number {
-  const t = Date.parse(String(s || '').replace(' ', 'T'))
-  return Number.isFinite(t) ? t : NaN
 }
 
 function metaOf(entry: LedgerEntry): InternalTransferMeta | null {

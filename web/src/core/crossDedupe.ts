@@ -10,9 +10,11 @@
 // 摘要关键词（含财付通）作为无尾号时的兜底，覆盖老数据/摘要写法不同的情况。
 //
 // 定案规则：
-//   1. 银行侧 source='abc' 的 expense/ignore 行参与；平台侧 alipay/wechat/douyin 的 expense 行参与。
+//   1. 银行侧 expense/income/ignore/refund 行都参与（退款入账同样是重复流水）；
+//      平台侧 alipay/wechat/douyin：expense 无条件参与，其余方向须带银行卡资金标记 ——
+//      「不计收支」的理财买入、买入退款等也是真实银行扣款，必须一并去重。
 //   2. 优先按 funding_key(银行:尾号) + 金额(分) + 时间窗(±90s) 匹配；
-//      无尾号时回退「摘要命中平台关键词 + 金额 + 时间窗」。
+//      尾号不同或无尾号时回退「摘要/对方命中平台关键词 + 金额 + 时间窗」。
 //   3. 平台侧优先保留（信息更全、有订单号和分类），把银行侧那笔标记为重复忽略。
 //   4. 幂等：被忽略的银行行写 raw_json.__cross_dedup，重复执行不二次处理。
 //   5. 可撤销：restoreCrossDedup(id) 恢复银行行为原方向并写 restored 标记，不再自动命中。
@@ -21,6 +23,7 @@ import { getDB, type FlowDB } from './storage'
 import { logChange } from './audit'
 import { fundingKey, type FundingSource } from './funding'
 import { isBankSource, isPlatformSource, PLATFORM_TEXT_HINTS, sourceLabel } from './parsers/registry'
+import { toEpoch as epoch } from './parsers/shared/rules'
 import type { LedgerEntry } from './types'
 
 /** 时间差阈值：真实样本最大 15 秒，留足余量但避免误伤同金额的其他交易 */
@@ -74,11 +77,6 @@ function setMeta(db: FlowDB, entry: LedgerEntry, raw: Record<string, unknown>, m
   db.run('UPDATE ledger_entries SET raw_json = ? WHERE id = ?', [JSON.stringify(next), entry.id])
 }
 
-function epoch(s: string): number {
-  const t = Date.parse(String(s || '').replace(' ', 'T'))
-  return Number.isFinite(t) ? t : NaN
-}
-
 /** 银行行里参与文本兜底的字段：摘要 + 对手 + 附言 + 描述 */
 function bankText(e: LedgerEntry, raw: Record<string, unknown>): string {
   return [raw['交易摘要'], raw['对手信息'], raw['交易附言'], e.counterparty, e.description, e.raw_category, e.status]
@@ -99,17 +97,22 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
   const result: CrossDedupeResult = { scanned: 0, deduped: 0, already: 0, noMatch: 0, totalAmount: 0, details: [] }
   let dirty = false
 
-  // 平台侧候选分桶：expense、金额>0、时间可解析。按「分位金额」分桶加速匹配。
+  // 平台侧候选分桶：金额>0、时间可解析。按「分位金额」分桶加速匹配。
+  // expense 保留原行为（无尾号也能靠平台名兜底）；其余方向必须有银行卡资金标记，
+  // 否则平台内部的转账/退款会误伤无关的银行账单。
   const bucket = new Map<number, LedgerEntry[]>()
   for (const e of all) {
-    if (e.direction !== 'expense' || !(Number(e.amount) > 0) || !isPlatformSource(e.source)) continue
+    if (!(Number(e.amount) > 0) || !isPlatformSource(e.source)) continue
+    if (e.direction !== 'expense' && !fundingKey(rawOf(e).__funding_source as FundingSource | null)) continue
     const cents = Math.round(Number(e.amount) * 100)
     const arr = bucket.get(cents) ?? []
     arr.push(e)
     bucket.set(cents, arr)
   }
 
-  const banks = all.filter(e => isBankSource(e.source) && (e.direction === 'expense' || e.direction === 'ignore'))
+  // 银行侧所有真实资金方向都参与：支出扣款、退款入账、已忽略行、银行退款行。
+  const BANK_DIRECTIONS = new Set(['expense', 'income', 'ignore', 'refund'])
+  const banks = all.filter(e => isBankSource(e.source) && BANK_DIRECTIONS.has(e.direction))
 
   for (const bank of banks) {
     const raw = rawOf(bank)
@@ -178,7 +181,7 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
       action: 'cross_dedup', entry: bank,
       before: { direction: bank.direction, amount: Number(bank.amount), category: bank.category, subcategory: bank.subcategory },
       after: { direction: 'ignore', amount: Number(bank.amount), category: 'ignore', subcategory: '' },
-      reason: `${bestPlatform}账单已有同金额交易（相差 ${Math.round(bestDiff)} 秒${bestBy === 'funding' ? '，银行卡尾号一致' : ''}），银行扣款为重复记录，忽略以免重复计入支出`,
+      reason: `${bestPlatform}账单已有同金额交易（相差 ${Math.round(bestDiff)} 秒${bestBy === 'funding' ? '，银行卡尾号一致' : ''}），银行流水为重复记录，忽略以免重复计入收支`,
       detail: JSON.stringify({ bankId: bank.id, platformId: best.id, platformSource: best.source, diffSeconds: Math.round(bestDiff), matchedBy: bestBy, fundingKey: bestKey }),
     })
     dirty = true

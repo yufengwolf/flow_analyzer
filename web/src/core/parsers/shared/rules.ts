@@ -71,6 +71,20 @@ export function toCents(value: string): number | null {
 }
 
 /**
+ * 宽松时间解析：兼容 2026-04-25T17:30:16 与 2026-4-25 17:30。
+ * Date.parse 对非补零的 ISO 串返回 NaN，会让金额+时间窗配对整段失效。
+ * 只用于同库内的时间差比较，统一按 UTC 消除时区影响。
+ */
+export function toEpoch(value: string): number {
+  const m = String(value || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/)
+  if (!m) return NaN
+  return Date.UTC(
+    Number(m[1]), Number(m[2]) - 1, Number(m[3]),
+    Number(m[4] ?? 0), Number(m[5] ?? 0), Number(m[6] ?? 0),
+  )
+}
+
+/**
  * 银行余额链校验。方向由适配器声明：
  * - desc（农行）：本行余额 - 带符号金额 = 下一行余额
  * - asc（工行）：上一行余额 + 带符号金额 = 本行余额

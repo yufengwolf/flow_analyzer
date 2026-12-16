@@ -49,19 +49,26 @@ rows = [
 ]
 # 卡尾号双向接头用例
 funding_rows = [
- # id, time, amount, direction, source, counterparty, category, funding(bank:tail) 或 None
- (8,'2026-09-01 10:00:00',30.00,'expense','abc','卡尾测试','日常购物',{'bank':'abc','bankLabel':'农业银行','tail':'8273'}),
- (9,'2026-09-01 10:00:05',30.00,'expense','wechat','卡尾测试','日常购物',{'bank':'abc','bankLabel':'农业银行','tail':'8273'}),
+ # id, time, amount, direction, source, counterparty, category, funding(bank:tail) 或 None, 额外 raw 字段
+ (8,'2026-09-01 10:00:00',30.00,'expense','abc','卡尾测试','日常购物',{'bank':'abc','bankLabel':'农业银行','tail':'8273'},{}),
+ (9,'2026-09-01 10:00:05',30.00,'expense','wechat','卡尾测试','日常购物',{'bank':'abc','bankLabel':'农业银行','tail':'8273'},{}),
  # 尾号不同 → 不去重
- (10,'2026-09-02 10:00:00',40.00,'expense','abc','异尾测试','日常购物',{'bank':'abc','bankLabel':'农业银行','tail':'1111'}),
- (11,'2026-09-02 10:00:03',40.00,'expense','alipay','异尾测试','日常购物',{'bank':'icbc','bankLabel':'工商银行','tail':'2222'}),
+ (10,'2026-09-02 10:00:00',40.00,'expense','abc','异尾测试','日常购物',{'bank':'abc','bankLabel':'农业银行','tail':'1111'},{}),
+ (11,'2026-09-02 10:00:03',40.00,'expense','alipay','异尾测试','日常购物',{'bank':'icbc','bankLabel':'工商银行','tail':'2222'},{}),
  # 平台侧虚拟账户（零钱）无尾号 + 银行无摘要关键词 → 不去重
- (12,'2026-09-03 10:00:00',50.00,'expense','abc','零钱测试','日常购物',{'bank':'abc','bankLabel':'农业银行','tail':'8273'}),
- (13,'2026-09-03 10:00:02',50.00,'expense','wechat','零钱测试','日常购物',None),
+ (12,'2026-09-03 10:00:00',50.00,'expense','abc','零钱测试','日常购物',{'bank':'abc','bankLabel':'农业银行','tail':'8273'},{}),
+ (13,'2026-09-03 10:00:02',50.00,'expense','wechat','零钱测试','日常购物',None,{}),
+ # 用户实测：支付宝「不计收支」理财买入 + 买入退款（带银行卡标记），对应工行支出扣款 + 退款入账。
+ # 平台时间故意不补零（2026-4-25），银行尾号与支付宝绑卡尾号不同 → 只能靠平台名+金额+时间窗命中。
+ (20,'2026-4-25 17:30:00',19993.0,'ignore','alipay','蚂蚁财富','投资理财',{'bank':'icbc','bankLabel':'工商银行','tail':'1249'},{'交易状态':'交易成功','交易订单号':'ALI-BUY'}),
+ (21,'2026-4-25 18:13:00',19993.0,'ignore','alipay','蚂蚁财富','退款',{'bank':'icbc','bankLabel':'工商银行','tail':'1249'},{'交易状态':'交易成功','交易订单号':'ALI-REFUND'}),
+ (22,'2026-04-25 17:30:16',19993.0,'expense','icbc','支付宝（中国）网络技术有限公司','理财',{'bank':'icbc','bankLabel':'工商银行','tail':'1183'},{'交易摘要':'理财','对方户名':'支付宝（中国）网络技术有限公司'}),
+ (23,'2026-04-25 18:13:23',19993.0,'income','icbc','支付宝（中国）网络技术有限公司','退款',{'bank':'icbc','bankLabel':'工商银行','tail':'1183'},{'交易摘要':'退款','对方户名':'支付宝（中国）网络技术有限公司'}),
 ]
-for (i,t,a,d,src,cp,cat,funding) in funding_rows:
+for (i,t,a,d,src,cp,cat,funding,extra) in funding_rows:
  raw={'交易摘要':''}
  if funding: raw['__funding_source']=funding
+ if extra: raw.update(extra)
  c.execute('INSERT INTO ledger_entries (id,occurred_at,amount,direction,source,counterparty,category,fingerprint,raw_json) VALUES (?,?,?,?,?,?,?,?,?)',
    (i,t,a,d,src,cp,cat,'fp'+str(i),json.dumps(raw,ensure_ascii=False)))
 for (i,t,a,d,src,cp,cat,summary) in rows:
@@ -162,6 +169,7 @@ try {
 
   // 报表总支出：原 7 笔中 id1/id3 两笔去重后 70.91；卡尾号用例仅 id8 银行 30 被去重（id9 平台 30 保留），
   // 异尾号 id10/11、零钱无尾号 id12/13 都不去重 → 70.91 + 30+40+40+50+50 = 280.91
+  // 用户实测用例：工行支出 19993（id22）与退款入账 19993（id23）都必须被去重，否则总支出会多 19993。
   const reportText = await evaluate('document.body.innerText')
   assert.ok(reportText.includes('¥280.91'), `命中去重后总支出应为 280.91: ${reportText.slice(0, 400)}`)
 
@@ -181,7 +189,7 @@ try {
   fs.writeFileSync(dirDb, Buffer.from(dirDbB64, 'base64'))
   const dirPy = `import sqlite3,sys,json
 c=sqlite3.connect(sys.argv[1])
-r=c.execute("select id,direction,raw_json from ledger_entries where id in (8,9,10,11,12,13) order by id").fetchall()
+r=c.execute("select id,direction,raw_json from ledger_entries where id in (8,9,10,11,12,13,20,21,22,23) order by id").fetchall()
 print(json.dumps([[i,d,bool(json.loads(j or '{}').get('__cross_dedup',{}).get('applied'))] for i,d,j in r]))`
   const dirRes = spawnSync('C:/Users/99432/.venv/Scripts/python.exe', ['-c', dirPy, dirDb], { encoding: 'utf8' })
   assert.equal(dirRes.status, 0, dirRes.stderr)
@@ -191,6 +199,9 @@ print(json.dumps([[i,d,bool(json.loads(j or '{}').get('__cross_dedup',{}).get('a
     [8, 'ignore', true], [9, 'expense', false],
     [10, 'expense', false], [11, 'expense', false],
     [12, 'expense', false], [13, 'expense', false],
+    // 平台「不计收支」行保持原方向；工行支出与退款入账两笔都被去重。
+    [20, 'ignore', false], [21, 'ignore', false],
+    [22, 'ignore', true], [23, 'ignore', true],
   ], `卡尾号去重三态不符: ${JSON.stringify(dirs)}`)
 
   // 流水页：同对方聚合的平台列应显示全部平台（农业银行 / 支付宝 / 微信）
@@ -245,7 +256,7 @@ print(json.dumps([[i,d,bool(json.loads(j or '{}').get('__cross_dedup',{}).get('a
   const auditText = await evaluate('document.body.innerText')
   assert.ok(auditText.includes('跨平台重复去重'), `处理记录缺少跨平台去重类型: ${auditText.slice(0, 500)}`)
   assert.ok(auditText.includes('同金额交易'), '处理记录缺少去重原因说明')
-  assert.ok(auditText.includes('忽略以免重复计入支出'), '处理记录缺少去重原因后半段')
+  assert.ok(auditText.includes('忽略以免重复计入收支'), '处理记录缺少去重原因后半段')
 
   console.log('Cross-platform dedupe browser check passed: dedupe / idempotent / no-match / platform labels / undo affordance / audit trail')
 } finally {
