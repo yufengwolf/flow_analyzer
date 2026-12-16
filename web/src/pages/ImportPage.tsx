@@ -217,7 +217,7 @@ export default function ImportPage() {
     try {
       const rr = await reconcileRefunds()
       if (rr.paired || rr.ignored || rr.unmatched) {
-        refundMsg = ` · 退款对账 ${rr.paired} 笔已冲减支出 ¥${rr.totalDeducted.toFixed(2)}`
+        refundMsg = ` · 退款对账 ${rr.paired} 笔已配对抵消 ¥${rr.totalDeducted.toFixed(2)}`
         if (rr.ignored) refundMsg += `，${rr.ignored} 笔无效原单忽略`
         if (rr.unmatched) refundMsg += `，${rr.unmatched} 笔独立退款`
         if (rr.retried) refundMsg += `，重试独立退款 ${rr.retried} 笔`

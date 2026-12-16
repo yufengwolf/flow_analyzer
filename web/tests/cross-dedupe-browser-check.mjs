@@ -207,7 +207,7 @@ print(json.dumps([[i,d,bool(json.loads(j or '{}').get('__cross_dedup',{}).get('a
     [22, 'ignore', true], [23, 'ignore', true],
   ], `卡尾号去重三态不符: ${JSON.stringify(dirs)}`)
 
-  // 银行退款窗口配对：用户样例的两笔 9991.19（无平台对应行）→ 原支出净额化至 0 并清除，退款行标记已处理
+  // 银行退款窗口配对：用户样例的两笔 9991.19（无平台对应行）→ 全额抵消，两笔都转 ignore 并保留原始正负金额
   const refundPy = `import sqlite3,sys,json
 c=sqlite3.connect(sys.argv[1])
 r=c.execute("select id,direction,amount,raw_json from ledger_entries where id in (30,31) order by id").fetchall()
@@ -215,7 +215,10 @@ print(json.dumps([[i,d,a,json.loads(j or '{}').get('__refund_applied',{}).get('m
   const refundRes = spawnSync('C:/Users/99432/.venv/Scripts/python.exe', ['-c', refundPy, dirDb], { encoding: 'utf8' })
   assert.equal(refundRes.status, 0, refundRes.stderr)
   const refunds = JSON.parse(refundRes.stdout)
-  assert.deepEqual(refunds, [[30, 'ignore', 9991.19, 'window']], `银行退款窗口配对不符: ${JSON.stringify(refunds)}`)
+  assert.deepEqual(refunds, [
+    [30, 'ignore', 9991.19, 'window'],
+    [31, 'ignore', 9991.19, 'window'],
+  ], `银行退款全额抵消不符: ${JSON.stringify(refunds)}`)
 
   // 流水页：同对方聚合的平台列应显示全部平台（农业银行 / 支付宝 / 微信）
   await navigate('/ledger')

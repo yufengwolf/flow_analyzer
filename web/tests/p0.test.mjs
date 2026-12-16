@@ -145,7 +145,9 @@ try {
   assert.equal(second.paired, 1, '重试后应成功配对')
   assert.equal(second.totalDeducted, 100, '本次应扣减 100')
   const rowsAfter = globalThis.__FAKE_ROWS__
-  assert.equal(rowsAfter.find(r => r.id === 2).amount, 0, '原单应净额化为 0')
+  const platformTarget = rowsAfter.find(r => r.id === 2)
+  assert.equal(platformTarget.direction, 'ignore', '全额退款原单应转 ignore')
+  assert.equal(platformTarget.amount, 100, '全额退款原单应保留原始金额与退款行抵消')
   assert.equal(rowsAfter.find(r => r.id === 1).direction, 'ignore', '退款行应转为 ignore')
 
   const third = await reconcileRefunds()
@@ -168,7 +170,9 @@ try {
   globalThis.__FAKE_ROWS__ = [JSON.parse(JSON.stringify(bankExpense)), JSON.parse(JSON.stringify(bankRefund))]
   const bankFirst = await reconcileRefunds()
   assert.equal(bankFirst.paired, 1, '银行退款应按窗口配对原支出')
-  assert.equal(globalThis.__FAKE_ROWS__.find(r => r.id === 11).amount, 0, '银行原支出应净额化为 0')
+  const bankTarget = globalThis.__FAKE_ROWS__.find(r => r.id === 11)
+  assert.equal(bankTarget.direction, 'ignore', '银行全额退款原支出应转 ignore')
+  assert.equal(bankTarget.amount, 9991.19, '银行全额退款原支出应保留原金额与退款行抵消')
   const bankRefundRow = globalThis.__FAKE_ROWS__.find(r => r.id === 12)
   assert.equal(bankRefundRow.direction, 'ignore', '银行退款行应转忽略')
   const bankMeta = JSON.parse(bankRefundRow.raw_json).__refund_applied
@@ -202,6 +206,9 @@ try {
   assert.equal(crossDay.paired, 1, '跨天但间隔 1 小时的银行退款应配对')
   const crossDayMeta = JSON.parse(globalThis.__FAKE_ROWS__.find(r => r.id === 22).raw_json).__refund_applied
   assert.equal(crossDayMeta.matchedBy, 'window', '跨天配对应记录 window 来源')
+  const crossDayTarget = globalThis.__FAKE_ROWS__.find(r => r.id === 21)
+  assert.equal(crossDayTarget.direction, 'ignore', '跨天全额退款原单也应转 ignore')
+  assert.equal(crossDayTarget.amount, 88.8, '跨天全额退款原单应保留原金额')
 
   globalThis.__FAKE_ROWS__ = [
     { ...JSON.parse(JSON.stringify(windowExpense)), id: 23, occurred_at: '2026-07-01 08:00:00' },
@@ -210,6 +217,23 @@ try {
   const tooLate = await reconcileRefunds()
   assert.equal(tooLate.paired, 0, '间隔超过 24 小时的银行退款不应配对')
   assert.equal(tooLate.unmatched, 1, '超窗退款应保留为独立退款行')
+
+  // P0-2d：部分退款仍只净额化原单，不把整笔转 ignore
+  globalThis.__FAKE_ROWS__ = [
+    { id: 25, occurred_at: '2026-08-01 10:00:00', amount: 100, direction: 'expense',
+      source: 'alipay', category: '日常购物', subcategory: '未分类', description: '部分退款原单',
+      counterparty: '测试商户', order_id: 'ORDER-P',
+      raw_json: JSON.stringify({ '交易状态': '交易成功', '交易订单号': 'ORDER-P', '收/支': '支出' }) },
+    { id: 26, occurred_at: '2026-08-01 11:00:00', amount: 30, direction: 'refund',
+      source: 'alipay', category: 'ignore', subcategory: '', description: '退款',
+      counterparty: '测试商户', order_id: 'ORDER-P',
+      raw_json: JSON.stringify({ '交易状态': '退款成功', '交易订单号': 'ORDER-P', '收/支': '不计收支' }) },
+  ]
+  const partial = await reconcileRefunds()
+  assert.equal(partial.paired, 1, '部分退款应配对')
+  const partialTarget = globalThis.__FAKE_ROWS__.find(r => r.id === 25)
+  assert.equal(partialTarget.direction, 'expense', '部分退款原单仍为支出')
+  assert.equal(partialTarget.amount, 70, '部分退款原单应改为净额')
 
   // 零金额判定：导入和历史清理共用同一口径，半分以内按 0
   const rulesOut = path.join(tmp, 'rules.cjs')
@@ -224,7 +248,7 @@ try {
   assert.equal(isZeroAmount(0.01), false, '真实一分钱不应被过滤')
   assert.equal(isZeroAmount('12.30'), false, '正常金额不应被过滤')
 
-  console.log('P0 regression tests passed: fingerprint v3 + refund retry / bank window pairing + zero-amount filter')
+  console.log('P0 regression tests passed: fingerprint v3 + refund retry / 24h window / full-offset vs partial net + zero-amount filter')
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }

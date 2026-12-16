@@ -266,13 +266,14 @@ function rebuildDirection(entry: LedgerEntry, raw: Record<string, unknown>): Par
     }
   }
   // 退款对账标记优先：
-  //   - 被净额化的支出（meta 带 refundId）→ 保持 expense，状态虽是「交易关闭」但金额已改净额
-  //   - 已冲减的退款行（meta 带 targetId）→ ignore
+  //   - 全额退款抵消的原单（refundId + offset）→ ignore，保留原金额与退款行正负抵消
+  //   - 部分退款净额化的支出（refundId）→ 保持 expense，金额已改为净额
+  //   - 已配对的退款行（meta 带 targetId / applied=true）→ ignore
   //   - 独立退款行（applied=false）→ refund
   const refundMeta = (raw as any).__refund_applied as
-    { applied?: boolean; refundId?: number; targetId?: number } | undefined
+    { applied?: boolean; refundId?: number; targetId?: number; offset?: boolean } | undefined
   if (refundMeta && typeof refundMeta === 'object') {
-    if (typeof refundMeta.refundId === 'number') return 'expense'
+    if (typeof refundMeta.refundId === 'number') return refundMeta.offset ? 'ignore' : 'expense'
     if (refundMeta.applied === true) return 'ignore'
     if (refundMeta.applied === false) return 'refund'
   }

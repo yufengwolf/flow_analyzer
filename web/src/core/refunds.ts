@@ -5,7 +5,8 @@
 //      「交易成功」的理财买入退款不算，「说明以退款-开头」只是展示格式也不算
 //   2. 「交易关闭」不是有效订单 —— 它对应的退款两边都忽略，绝不净额化、绝不转成支出
 //   3. 每笔退款靠 交易订单号主单号 / 商家订单号 找到实际原单，不做商品说明模糊配对
-//   4. 原单是有效支出（交易成功/支付成功/代付成功）→ 净额化；原单无效（交易关闭/
+//   4. 原单是有效支出（交易成功/支付成功/代付成功）→ 部分退款净额化原单；全额退款则
+//      原单与退款行保留原始一正一负金额、两笔都 ignore 直接抵消；原单无效（交易关闭/
 //      不计收支的购物金充值）→ 退款也忽略；找不到原单 → 保留独立退款行，报表扣减
 //
 // 幂等：靠 raw_json.__refund_applied，重复执行不二次扣减。
@@ -30,6 +31,7 @@ interface RawRefundMeta {
   reason?: string              // 忽略/独立的原因
   refundId?: number            // 被净额化原单对应的退款 id
   matchedBy?: 'order' | 'merchant' | 'window'
+  offset?: boolean            // 全额退款：原单与退款行一正一负均忽略，直接抵消
 }
 
 export interface RefundPairResult {
@@ -166,16 +168,26 @@ function findBankWindowTarget(
   return best
 }
 
-/** 生成追加到原支出的备注，说明金额已被退款修改 */
-function buildNote(original: number, refunded: number, after: number, refundTime: string): string {
+/** 生成追加到原支出的备注：部分退款写净额，全额退款写正负抵消 */
+function buildNote(original: number, refunded: number, after: number, refundTime: string, fullyOffset: boolean): string {
   const d = (refundTime || '').slice(0, 16).replace('T', ' ')
   const when = d ? `（最近 ${d}）` : ''
-  return `【原 ¥${original.toFixed(2)}，累计已退 ¥${refunded.toFixed(2)}${when}，净额 ¥${after.toFixed(2)}】`
+  const o = original.toFixed(2)
+  const r = refunded.toFixed(2)
+  return fullyOffset
+    ? `【原 ¥${o}，累计已退 ¥${r}${when}，已全额抵消，两笔均不计收支】`
+    : `【原 ¥${o}，累计已退 ¥${r}${when}，净额 ¥${after.toFixed(2)}】`
+}
+
+/** 多次退款时先去掉上一次写入的备注，避免描述里堆多个【原 ¥…】 */
+function withNote(description: string, note: string): string {
+  return `${(description || '').replace(/\s*【原 ¥[^】]*】/g, '').trim()} ${note}`.trim()
 }
 
 /**
  * 对全部流水做退款对账（幂等）。
- * 已净额化的支出金额会被就地修改，原值保存在其 raw_json.__refund_applied 里。
+ * 部分退款会就地修改支出金额；全额退款保留原金额、两笔都转 ignore 直接抵消，
+ * 原值与累计退款保存在各自 raw_json.__refund_applied 里。
  */
 export async function reconcileRefunds(): Promise<RefundPairResult> {
   const db = await getDB()
@@ -271,51 +283,57 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       if (windowHit) valid = windowHit
     }
 
-    // 原单是有效支出 → 净额化
+    // 原单是有效支出 → 部分退款净额化；全额退款保留一正一负、两笔都 ignore 直接抵消
     if (valid) {
       const target = valid.entry
       const tMeta = refundMeta(target)
       const original = Number(tMeta.originalAmount ?? target.amount) || 0
       const refunded = Math.round(((Number(tMeta.totalRefunded) || 0) + amt) * 100) / 100
       const after = Math.round(Math.max(0, original - refunded) * 100) / 100
-      const note = buildNote(original, refunded, after, r.occurred_at)
+      const fullyOffset = Math.round(refunded * 100) >= Math.round(original * 100)
+      const targetAmount = fullyOffset ? original : after
+      const targetDirection = fullyOffset ? 'ignore' : 'expense'
+      const note = buildNote(original, refunded, after, r.occurred_at, fullyOffset)
       const targetRaw = rawOf(target)
+      const targetDescription = withNote(target.description, note)
       targetRaw.__refund_applied = {
         applied: true, originalAmount: original, refundAmount: amt,
-        totalRefunded: refunded, refundId: r.id, note, matchedBy: valid.how,
+        totalRefunded: refunded, refundId: r.id, note, matchedBy: valid.how, offset: fullyOffset,
       }
       // refundMeta() 读 entry.raw_json，必须同步内存字段，否则同一原单的后续退款
       // 读不到 originalAmount/totalRefunded，会把净额误当原始金额二次扣减
       target.raw_json = JSON.stringify(targetRaw)
       db.run('UPDATE ledger_entries SET amount = ?, direction = ?, description = ?, raw_json = ? WHERE id = ?',
-        [after, 'expense', `${target.description || ''} ${note}`.trim(), JSON.stringify(targetRaw), target.id])
+        [targetAmount, targetDirection, targetDescription, JSON.stringify(targetRaw), target.id])
 
       setRefundMeta(db, r, {
         applied: true, action: 'net', targetId: target.id, originalAmount: original,
-        refundAmount: amt, note, matchedBy: valid.how,
+        refundAmount: amt, note, matchedBy: valid.how, offset: fullyOffset,
       })
       db.run('UPDATE ledger_entries SET direction = ?, category = ?, subcategory = ? WHERE id = ?',
         ['ignore', 'ignore', '', r.id])
 
-      // 台账：原单金额被净额化、退款行转忽略，两侧都留痕
+      // 台账：原单与退款行都留痕；全额退款明确记为「正负抵消、两笔均不计收支」
       logChange(db, {
         action: 'refund_net', entry: target,
         before: { direction: target.direction, amount: original, category: target.category, subcategory: target.subcategory },
-        after: { direction: 'expense', amount: after, category: target.category, subcategory: target.subcategory },
-        reason: '退款冲减原支出',
-        detail: JSON.stringify({ role: 'original', refundId: r.id, note }),
+        after: { direction: targetDirection, amount: targetAmount, category: target.category, subcategory: target.subcategory },
+        reason: fullyOffset ? '全额退款与原支出正负抵消，两笔均不计收支' : '退款冲减原支出',
+        detail: JSON.stringify({ role: 'original', refundId: r.id, note, offset: fullyOffset }),
       })
       logChange(db, {
         action: 'refund_net', entry: r,
         before: { direction: r.direction, amount: Number(r.amount) },
         after: { direction: 'ignore', amount: Number(r.amount) },
-        reason: '退款已配对并冲减原支出，本行不再计入收支',
-        detail: JSON.stringify({ role: 'refund-row', targetId: target.id, amountBefore: original, amountAfter: after }),
+        reason: fullyOffset ? '全额退款与原支出正负抵消，本行不计收支' : '退款已配对并冲减原支出，本行不再计入收支',
+        detail: JSON.stringify({ role: 'refund-row', targetId: target.id, amountBefore: original,
+          amountAfter: targetAmount, offset: fullyOffset }),
       })
 
       // 内存同步，供同一原单的后续退款继续累计
-      target.amount = after
-      target.description = `${target.description || ''} ${note}`.trim()
+      target.amount = targetAmount
+      target.direction = targetDirection
+      target.description = targetDescription
       rawCache.delete(r.id)
 
       result.paired++
@@ -323,7 +341,7 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       result.details.push({
         refundId: r.id, refundTime: r.occurred_at, refundAmount: amt,
         description: r.description, matched: true, action: 'net', targetId: target.id,
-        targetBefore: original, targetAfter: after, note,
+        targetBefore: original, targetAfter: targetAmount, note,
       })
       continue
     }
