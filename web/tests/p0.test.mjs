@@ -184,6 +184,33 @@ try {
   assert.equal(bankOther.paired, 0, '不同银行账户的退款不应配对')
   assert.equal(bankOther.unmatched, 1, '跨账户退款应保留为独立退款')
 
+  // P0-2c：24 小时滚动窗口，允许跨天；超过 24 小时（仍在旧 30 天内）不再配对
+  const windowExpense = {
+    id: 21, occurred_at: '2026-06-01 23:30:00', amount: 88.80, direction: 'expense',
+    source: 'icbc', category: '日常购物', subcategory: '未分类', description: '跨天消费',
+    counterparty: '测试商户', order_id: 'SEQ-W1',
+    raw_json: JSON.stringify({ '摘要': '消费', '__account_scope': 'sxy|1234' }),
+  }
+  const windowRefund = {
+    id: 22, occurred_at: '2026-06-02 00:30:00', amount: 88.80, direction: 'income',
+    source: 'icbc', category: '收入所得', subcategory: '未分类', description: '退款',
+    counterparty: '测试商户', order_id: 'SEQ-W2',
+    raw_json: JSON.stringify({ '摘要': '退款', '__account_scope': 'sxy|1234' }),
+  }
+  globalThis.__FAKE_ROWS__ = [JSON.parse(JSON.stringify(windowExpense)), JSON.parse(JSON.stringify(windowRefund))]
+  const crossDay = await reconcileRefunds()
+  assert.equal(crossDay.paired, 1, '跨天但间隔 1 小时的银行退款应配对')
+  const crossDayMeta = JSON.parse(globalThis.__FAKE_ROWS__.find(r => r.id === 22).raw_json).__refund_applied
+  assert.equal(crossDayMeta.matchedBy, 'window', '跨天配对应记录 window 来源')
+
+  globalThis.__FAKE_ROWS__ = [
+    { ...JSON.parse(JSON.stringify(windowExpense)), id: 23, occurred_at: '2026-07-01 08:00:00' },
+    { ...JSON.parse(JSON.stringify(windowRefund)), id: 24, occurred_at: '2026-07-02 08:00:01' },
+  ]
+  const tooLate = await reconcileRefunds()
+  assert.equal(tooLate.paired, 0, '间隔超过 24 小时的银行退款不应配对')
+  assert.equal(tooLate.unmatched, 1, '超窗退款应保留为独立退款行')
+
   // 零金额判定：导入和历史清理共用同一口径，半分以内按 0
   const rulesOut = path.join(tmp, 'rules.cjs')
   await build({

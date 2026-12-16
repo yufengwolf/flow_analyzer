@@ -16,8 +16,8 @@ import { isBankSource } from './parsers/registry'
 import { isBankRefund, normalize, toEpoch } from './parsers/shared/rules'
 import type { LedgerEntry } from './types'
 
-/** 银行退款回看窗口：退款可能隔几天到账，30 天内同金额同对方同账户才配对 */
-export const BANK_REFUND_WINDOW_SECONDS = 30 * 24 * 3600
+/** 银行退款回看窗口：24 小时绝对时间（可跨自然日），窗口过大会误配同金额交易 */
+export const BANK_REFUND_WINDOW_SECONDS = 24 * 3600
 
 interface RawRefundMeta {
   applied?: boolean            // 已处理，跳过
@@ -129,8 +129,8 @@ function findTarget(
 }
 
 /**
- * 银行退款兜底：银行没有订单号，按同金额（分）+ 同对方 + 同账户 + 退款前 30 天内找原支出。
- * 只在银行退款、且订单号没命中时使用；同金额同对方的具体原单只取最近一笔，避免误伤。
+ * 银行退款兜底：银行没有订单号，按同金额（分）+ 同对方 + 同账户 + 退款前 24 小时内找原支出。
+ * 窗口按绝对时间计算，允许跨自然日；只在银行退款、且订单号没命中时使用；同金额同对方的具体原单只取最近一笔，避免误伤。
  */
 function findBankWindowTarget(
   refund: LedgerEntry,
