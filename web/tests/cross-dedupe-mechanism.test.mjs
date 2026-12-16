@@ -21,7 +21,14 @@ export function getDB() {
       const s = String(sql); if (!s.includes('UPDATE ledger_entries')) return
       const row = rows.find(r => r.id === params[params.length - 1]); if (!row) return
       const m = s.match(/SET ([\\s\\S]+?) WHERE/); if (!m) return
-      m[1].split(',').forEach((c, i) => { row[c.trim().replace(/=\\s*\\?$/, '').trim()] = params[i] })
+      let pi = 0
+      m[1].split(',').forEach(assign => {
+        const mm = assign.trim().match(/^([\\w]+)\\s*=\\s*(.+)$/)
+        if (!mm) return
+        const col = mm[1], val = mm[2].trim()
+        if (val === '?') row[col] = params[pi++]
+        else row[col] = val.replace(/^'(.*)'$/, '$1')
+      })
     },
     async save() {},
   }
@@ -118,4 +125,57 @@ assert.equal(AMOUNT_TOLERANCE_CENTS, 500, '红包金额容差应为 500 分')
   assert.equal(metaOf(rows, 33), null, '无尾号摘要兜底不得用金额容差匹配')
 }
 
-console.log('Cross-dedupe mechanism tests passed: amount gate / funding-from-payment-text / best-pair / tolerance-only-under-strong-anchor / hours-window')
+// ===== 用例 5：银行一笔合并扣款 = 平台多条原始支出之和（支付宝拆分支付） =====
+// 真实库典型：银行 ¥1063.82 = 支付宝 4 条支出之和（5 秒差，同为工行 1249）。
+// 单笔金额与银行相差都远超容差，一对一三轮都不命中，必须用原始金额做子集和。
+{
+  const rows = [
+    row(40, '2026-05-03 20:15:38', 60.00, 'expense', 'alipay', { '收/支': '支出', '金额': '60.00', '收/付款方式': '工商银行储蓄卡(1249)' }),
+    row(41, '2026-05-03 20:15:38', 40.50, 'expense', 'alipay', { '收/支': '支出', '金额': '40.50', '收/付款方式': '工商银行储蓄卡(1249)' }),
+    row(42, '2026-05-03 20:15:43', 100.50, 'expense', 'icbc', { '摘要': '消费', '__funding_source': { bank: 'icbc', tail: '1249' } }),
+  ]
+  globalThis.__ROWS__ = rows
+  const res = await reconcileCrossDedupe()
+  assert.equal(res.deduped, 1, '银行合并扣款应被去重一笔')
+  const m = metaOf(rows, 42)
+  assert.equal(m.matchedBy, 'merged', '应走合并扣款子集和匹配')
+  assert.deepEqual(m.mergedPlatformIds, [40, 41], '应命中两条平台明细')
+  assert.equal(m.fundingKey, 'icbc:1249', '合并匹配也应记录卡尾号强锚点')
+  assert.equal(m.diffSeconds, 5)
+  assert.equal(rows.find(r => r.id === 42).direction, 'ignore')
+}
+
+// ===== 用例 6：合并扣款绝不能跨金额或跨卡尾号凑数 =====
+{
+  const rows = [
+    // 同尾号但金额相加不等于银行金额（30+20=50 ≠ 60）
+    row(50, '2026-04-20 17:52:07', 30.00, 'expense', 'alipay', { '收/支': '支出', '金额': '30.00', '收/付款方式': '工商银行储蓄卡(1249)' }),
+    row(51, '2026-04-20 17:52:07', 20.00, 'expense', 'alipay', { '收/支': '支出', '金额': '20.00', '收/付款方式': '工商银行储蓄卡(1249)' }),
+    // 另一张卡，金额能对上但尾号不同（25+35=60，跨卡不算）
+    row(52, '2026-04-20 17:52:07', 25.00, 'expense', 'alipay', { '收/支': '支出', '金额': '25.00', '收/付款方式': '建设银行储蓄卡(5506)' }),
+    row(53, '2026-04-20 17:52:07', 35.00, 'expense', 'alipay', { '收/支': '支出', '金额': '35.00', '收/付款方式': '建设银行储蓄卡(5506)' }),
+    row(54, '2026-04-20 17:52:12', 60.00, 'expense', 'icbc', { '摘要': '消费', '__funding_source': { bank: 'icbc', tail: '1249' } }),
+  ]
+  globalThis.__ROWS__ = rows
+  const res = await reconcileCrossDedupe()
+  assert.equal(res.deduped, 0, '金额不符或跨卡尾号都不得凑成合并匹配')
+  assert.equal(metaOf(rows, 54), null)
+}
+
+// ===== 用例 7：合并扣款用账单原始金额相加，不受退款净额化影响 =====
+// 平台行 amount 被改成净额（如部分退款后），但 raw 金额仍是原值；银行扣款对应原值之和。
+{
+  const rows = [
+    row(60, '2026-05-03 20:15:38', 100.00, 'ignore', 'alipay', { '收/支': '支出', '金额': '278.82', '收/付款方式': '工商银行储蓄卡(1249)' }),
+    row(61, '2026-05-03 20:15:38', 228.50, 'expense', 'alipay', { '收/支': '支出', '金额': '228.50', '收/付款方式': '工商银行储蓄卡(1249)' }),
+    row(62, '2026-05-03 20:15:43', 507.32, 'expense', 'icbc', { '摘要': '消费', '__funding_source': { bank: 'icbc', tail: '1249' } }),
+  ]
+  globalThis.__ROWS__ = rows
+  const res = await reconcileCrossDedupe()
+  assert.equal(res.deduped, 1, '应按原始金额 278.82+228.50=507.32 命中')
+  const m = metaOf(rows, 62)
+  assert.equal(m.matchedBy, 'merged')
+  assert.deepEqual(m.mergedPlatformIds, [60, 61])
+}
+
+console.log('Cross-dedupe mechanism tests passed: amount gate / funding-from-payment-text / best-pair / tolerance-only-under-strong-anchor / hours-window / merged-split-debit')

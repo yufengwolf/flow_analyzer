@@ -27,6 +27,10 @@
 //   3. 平台侧优先保留（信息更全、有订单号和分类），把银行侧那笔标记为重复忽略。
 //   4. 幂等：被忽略的银行行写 raw_json.__cross_dedup，重复执行不二次处理。
 //   5. 可撤销：restoreCrossDedup(id) 恢复银行行为原方向并写 restored 标记，不再自动命中。
+//   6. 合并扣款（merged）：支付宝把一笔支付拆成多条明细，银行卡只扣一条总额。
+//      前三轮「一对一」对不上时，若银行支出金额 == 同卡尾号 + 短时间窗内多条平台
+//      「收/支=支出」原始金额之和（2~8 笔），判为同一笔，只忽略银行那条合并扣款。
+//      金额必须是「账单原始金额」而非净额化后的 amount；组合至少 2 笔，且只在强锚点下启用。
 
 import { getDB, type FlowDB } from './storage'
 import { logChange } from './audit'
@@ -56,6 +60,14 @@ export const DEDUPE_WINDOW_SECONDS = 4 * 3600
 export const AMOUNT_TOLERANCE_CENTS = 500
 const TOLERANCE_MAX_RATIO = 0.05
 
+/**
+ * 合并扣款子集和匹配窗口：银行「一笔 = 平台多笔之和」时，平台各明细几乎同时发生。
+ * 用紧窗口（±5 分钟）而非 4 小时，是为了防止把一天内偶然同尾号同额的多笔凑成假匹配；
+ * 实测这类合并扣款的时间跨度为 0 秒、与银行差额 ≤ 24 秒，5 分钟已足够宽松。
+ */
+export const MERGE_WINDOW_SECONDS = 300
+const MERGE_MAX_ITEMS = 8
+
 interface DedupeMeta {
   applied: true
   platform: string
@@ -65,10 +77,12 @@ interface DedupeMeta {
   originalDirection: string
   originalCategory: string
   originalSubcategory: string
-  matchedBy?: 'funding' | 'summary' | 'funding-near'
+  matchedBy?: 'funding' | 'summary' | 'funding-near' | 'merged'
   fundingKey?: string
   /** 金额容差匹配时，平台金额 - 银行金额（分） */
   amountDeltaCents?: number
+  /** 合并扣款：银行这一笔对应平台哪几条明细（id 列表） */
+  mergedPlatformIds?: number[]
   restored?: boolean
 }
 
@@ -135,6 +149,46 @@ function platformOfText(text: string): { sources: string[]; label: string } | nu
   return null
 }
 
+/**
+ * 账单「原始金额」（分）—— 合并扣款配对必须用原始金额，不能用 entry.amount。
+ * 平台行经部分退款对账后 amount 会被改成净额，但 raw_json.金额 保留下单时的原值；
+ * 银行那笔合并扣款对应的是原始支付总额，只有用原值相加才能对上。
+ */
+function rawCentsOf(e: LedgerEntry, raw: Record<string, unknown>): number {
+  const v = raw['金额'] ?? raw['交易金额'] ?? e.amount
+  const n = Number(String(v).replace(/,/g, ''))
+  return Number.isFinite(n) ? Math.round(Math.abs(n) * 100) : Math.round(Math.abs(Number(e.amount)) * 100)
+}
+
+/** 平台行原始方向是否为「支出」（用原始收/支字段，不看被对账改过的 direction） */
+function isRawExpense(raw: Record<string, unknown>): boolean {
+  return String(raw['收/支'] ?? '') === '支出' || String(raw['收/支'] ?? '') === '付款'
+}
+
+/**
+ * 子集和：在候选里找 2~MERGE_MAX_ITEMS 笔，原始金额(分)精确相加 === target。
+ * 用「最短组合 + 分位精确」避免随便凑数：单笔命中不算（那属于前三轮一对一），
+ * 至少 2 笔才算合并扣款。dp[sum] = 最少笔数的下标组合。
+ */
+function subsetSumCents(cents: number[], target: number): number[] | null {
+  if (target <= 0 || cents.length < 2) return null
+  const dp = new Map<number, number[]>()
+  dp.set(0, [])
+  for (let i = 0; i < cents.length; i++) {
+    const c = cents[i]
+    if (c <= 0 || c > target) continue
+    for (const [sum, idxs] of [...dp.entries()]) {
+      if (idxs.length >= MERGE_MAX_ITEMS) continue
+      const next = sum + c
+      if (next > target) continue
+      const prev = dp.get(next)
+      if (!prev || prev.length > idxs.length + 1) dp.set(next, [...idxs, i])
+    }
+  }
+  const found = dp.get(target)
+  return found && found.length >= 2 ? found : null
+}
+
 /** 在已排序的分位键数组里二分出 [min, max] 区间，供小额容差扫描使用。 */
 function centsInRange(keys: number[], min: number, max: number): number[] {
   let lo = 0, hi = keys.length
@@ -172,6 +226,23 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
   }
   const centsKeys = [...bucket.keys()].sort((a, b) => a - b)
 
+  // 合并扣款候选索引：按「卡尾号」分组的平台原始支出行（用 raw 金额，非净额）。
+  // 只对带强锚点的行建索引；时间过滤在匹配时做。
+  const mergeIndex = new Map<string, { entry: LedgerEntry; cents: number; time: number }[]>()
+  for (const e of all) {
+    if (!Number.isFinite(epoch(e.occurred_at)) || !(Number(e.amount) > 0)) continue
+    if (!isPlatformSource(e.source)) continue
+    const er = rawOf(e)
+    if (!isRawExpense(er)) continue
+    const key = fundingKeyOf(e, er)
+    if (!key) continue
+    const cents = rawCentsOf(e, er)
+    if (cents <= 0) continue
+    const arr = mergeIndex.get(key) ?? []
+    arr.push({ entry: e, cents, time: epoch(e.occurred_at) })
+    mergeIndex.set(key, arr)
+  }
+
   // 银行侧所有真实资金方向都参与：支出扣款、退款入账、已忽略行、银行退款行。
   const BANK_DIRECTIONS = new Set(['expense', 'income', 'ignore', 'refund'])
   const banks = all.filter(e => isBankSource(e.source) && BANK_DIRECTIONS.has(e.direction))
@@ -200,6 +271,8 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
     let bestKey = ''
     let bestDelta = 0
     let bestPlatform = textInfo?.label ?? '平台'
+    // 第四轮合并扣款的命中结果（银行一笔 = 平台多笔之和）
+    let mergedHit: { ids: number[]; diff: number; platform: string } | null = null
 
     if (Number.isFinite(bankTime)) {
       // 第一轮：同金额(精确到分) + 卡尾号 + 时间窗
@@ -244,37 +317,67 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
           }
         }
       }
+      // 第四轮：银行合并扣款 = 平台多条原始支出之和（同卡尾号强锚点 + 紧时间窗）。
+      // 只处理银行「支出方向」——退款入账走前三轮一对一，避免多笔凑数误伤。
+      // 金额用账单原始金额（raw['金额']）相加，精确到分；至少 2 笔才算合并。
+      if (!best && bankFunding && bank.direction === 'expense') {
+        const bankCents = rawCentsOf(bank, raw)
+        const pool = (mergeIndex.get(bankFunding) ?? [])
+          .filter(c => Math.abs(c.time - bankTime) / 1000 <= MERGE_WINDOW_SECONDS)
+        // 子集和 DP 要求候选规模可控；按时间接近度排序后取前 40 条。
+        pool.sort((a, b) => Math.abs(a.time - bankTime) - Math.abs(b.time - bankTime))
+        const picked = subsetSumCents(pool.slice(0, 40).map(c => c.cents), bankCents)
+        if (picked) {
+          const chosen = picked.map(i => pool.slice(0, 40)[i])
+          const matchDiff = Math.max(...chosen.map(c => Math.abs(c.time - bankTime) / 1000))
+          mergedHit = {
+            ids: chosen.map(c => c.entry.id),
+            diff: Math.round(matchDiff),
+            platform: platformLabel(chosen[0].entry.source),
+          }
+          bestKey = bankFunding // 合并匹配同样依赖卡尾号强锚点，写进 meta 供追溯/撤销
+        }
+      }
     }
 
-    if (!best) {
+    if (!best && !mergedHit) {
       result.noMatch++
       result.details.push({ bankId: bank.id, bankTime: bank.occurred_at, amount: Number(bank.amount), summary: String(raw['交易摘要'] ?? raw['摘要'] ?? ''), platform: bestPlatform, action: 'no-match' })
       continue
     }
 
+    const isMerged = !best && !!mergedHit
+    const platformId = isMerged ? mergedHit!.ids[0] : best!.id
+    const platformSource = isMerged ? '' : best!.source
+    const diffSeconds = isMerged ? mergedHit!.diff : Math.round(bestDiff)
+    const platform = isMerged ? mergedHit!.platform : bestPlatform
     const newMeta: DedupeMeta = {
-      applied: true, platform: bestPlatform, platformSource: best.source, platformId: best.id,
-      diffSeconds: Math.round(bestDiff), originalDirection: bank.direction,
+      applied: true, platform, platformSource, platformId,
+      diffSeconds, originalDirection: bank.direction,
       originalCategory: bank.category, originalSubcategory: bank.subcategory,
-      matchedBy: bestBy, fundingKey: bestKey || undefined,
-      amountDeltaCents: bestBy === 'funding-near' ? bestDelta : undefined,
+      matchedBy: isMerged ? 'merged' : bestBy, fundingKey: bestKey || undefined,
+      amountDeltaCents: !isMerged && bestBy === 'funding-near' ? bestDelta : undefined,
+      mergedPlatformIds: isMerged ? mergedHit!.ids : undefined,
     }
     setMeta(db, bank, raw, newMeta)
     db.run("UPDATE ledger_entries SET direction='ignore', category='ignore', subcategory='' WHERE id = ?", [bank.id])
-    const amountNote = bestDelta !== 0
+    const amountNote = !isMerged && bestDelta !== 0
       ? `，金额相差 ¥${(Math.abs(bestDelta) / 100).toFixed(2)}（红包/优惠抵扣）`
       : ''
+    const reason = isMerged
+      ? `${platform}账单把这一笔拆成 ${mergedHit!.ids.length} 条明细，金额相加与银行扣款完全一致（相差 ${diffSeconds} 秒，同卡尾号），银行合并扣款为重复记录，忽略以免重复计入收支`
+      : `${platform}账单已有同金额交易（相差 ${diffSeconds} 秒${!isMerged && bestBy !== 'summary' ? '，银行卡尾号一致' : ''}${amountNote}），银行流水为重复记录，忽略以免重复计入收支`
     logChange(db, {
       action: 'cross_dedup', entry: bank,
       before: { direction: bank.direction, amount: Number(bank.amount), category: bank.category, subcategory: bank.subcategory },
       after: { direction: 'ignore', amount: Number(bank.amount), category: 'ignore', subcategory: '' },
-      reason: `${bestPlatform}账单已有同金额交易（相差 ${Math.round(bestDiff)} 秒${bestBy !== 'summary' ? '，银行卡尾号一致' : ''}${amountNote}），银行流水为重复记录，忽略以免重复计入收支`,
-      detail: JSON.stringify({ bankId: bank.id, platformId: best.id, platformSource: best.source, diffSeconds: Math.round(bestDiff), matchedBy: bestBy, fundingKey: bestKey, amountDeltaCents: bestBy === 'funding-near' ? bestDelta : undefined }),
+      reason,
+      detail: JSON.stringify({ bankId: bank.id, platformId, platformSource, diffSeconds, matchedBy: isMerged ? 'merged' : bestBy, fundingKey: bestKey, mergedPlatformIds: isMerged ? mergedHit!.ids : undefined, amountDeltaCents: !isMerged && bestBy === 'funding-near' ? bestDelta : undefined }),
     })
     dirty = true
     result.deduped++
     result.totalAmount += Number(bank.amount)
-    result.details.push({ bankId: bank.id, bankTime: bank.occurred_at, amount: Number(bank.amount), summary: String(raw['交易摘要'] ?? raw['摘要'] ?? ''), platform: bestPlatform, platformId: best.id, diffSeconds: Math.round(bestDiff), action: 'deduped' })
+    result.details.push({ bankId: bank.id, bankTime: bank.occurred_at, amount: Number(bank.amount), summary: String(raw['交易摘要'] ?? raw['摘要'] ?? ''), platform, platformId, diffSeconds, action: 'deduped' })
   }
 
   if (dirty) await db.save()
