@@ -133,6 +133,18 @@ try {
     })()`)
     assert.ok(ok, `未找到日期输入框: ${index}`)
   }
+  const setAmountInput = async (labelText, value) => {
+    const ok = await evaluate(`(() => {
+      const el = [...document.querySelectorAll('input[type="number"]')]
+        .find(x => x.getAttribute('aria-label') === ${JSON.stringify(labelText)});
+      if (!el) return false;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, ${JSON.stringify(value)});
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    })()`)
+    assert.ok(ok, `未找到金额输入框: ${labelText}`)
+  }
   const setDim = async dim => {
     await setSelect('分组方式', dim)
     assert.ok(await waitFor(`document.querySelector('[data-testid="ledger-view"]')?.getAttribute('data-dim') === ${JSON.stringify(dim)}`), `维度切换失败: ${dim}`)
@@ -219,6 +231,23 @@ try {
   await setDateInput(0, '')
   await setDateInput(1, '')
   await waitTotals(allExpected, 'clear custom range')
+
+  // 金额区间：与日期行并排，双侧 / 单侧 / 上下限颠倒都能正确过滤
+  await setAmountInput('最低金额', '60')
+  await setAmountInput('最高金额', '150')
+  await waitTotals({ income: 0, expense: 420, count: 5, groups: 4 }, 'amount range 60-150')
+  await setAmountInput('最低金额', '')
+  await setAmountInput('最高金额', '')
+  await waitTotals(allExpected, 'clear amount range')
+  await setAmountInput('最低金额', '200')
+  await waitTotals({ income: 500, expense: 0, count: 2, groups: 2 }, 'amount min only')
+  await setAmountInput('最低金额', '')
+  await setAmountInput('最低金额', '200')
+  await setAmountInput('最高金额', '100')
+  await waitTotals({ income: 200, expense: 270, count: 3, groups: 2 }, 'swapped amount bounds')
+  await setAmountInput('最低金额', '')
+  await setAmountInput('最高金额', '')
+  await waitTotals(allExpected, 'clear amount range again')
 
   const expected = { income: 500, expense: 450, count: 9 }
   const dimHeaders = { counterparty: '对方账户', year: '年', month: '月', category: '分类', owner: '归属人' }

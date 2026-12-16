@@ -141,6 +141,8 @@ export default function LedgerPage() {
   const [year, setYear] = useState('')
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
+  const [minAmount, setMinAmount] = useState('')
+  const [maxAmount, setMaxAmount] = useState('')
   const [sortBy, setSortBy] = useState<'time' | 'amount'>('time')
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc')
   const [page, setPage] = useState(1)
@@ -152,7 +154,19 @@ export default function LedgerPage() {
 
   const pageSize = 50
 
-  // 年度与自定义时间段互斥：年度优先，填日期即视为自定义
+  // 金额区间：只取有效非负数；上下限颠倒时自动交换，避免用户输入顺序导致空结果
+  const amountRange = useCallback((): { minAmount?: number; maxAmount?: number } => {
+    const lo = minAmount.trim() === '' ? NaN : Number(minAmount)
+    const hi = maxAmount.trim() === '' ? NaN : Number(maxAmount)
+    const okLo = Number.isFinite(lo) && lo >= 0
+    const okHi = Number.isFinite(hi) && hi >= 0
+    if (okLo && okHi) return { minAmount: Math.min(lo, hi), maxAmount: Math.max(lo, hi) }
+    if (okLo) return { minAmount: lo }
+    if (okHi) return { maxAmount: hi }
+    return {}
+  }, [minAmount, maxAmount])
+
+  // 年度与自定义时间段互斥：年度优先，填日期即视为自定义；金额区间与之独立叠加
   const buildFilter = useCallback((): ListFilter => {
     const range = year
       ? { start: `${year}-01-01 00:00:00`, end: `${year}-12-31 23:59:59` }
@@ -160,8 +174,8 @@ export default function LedgerPage() {
           start: startDate ? `${startDate} 00:00:00` : '',
           end: endDate ? `${endDate} 23:59:59` : '',
         }
-    return { owner: ownerFilter, direction, category, source, keyword, ...range }
-  }, [ownerFilter, direction, category, source, keyword, year, startDate, endDate])
+    return { owner: ownerFilter, direction, category, source, keyword, ...range, ...amountRange() }
+  }, [ownerFilter, direction, category, source, keyword, year, startDate, endDate, amountRange])
 
   const loadLedger = useCallback(async () => {
     const f = buildFilter()
@@ -485,6 +499,32 @@ export default function LedgerPage() {
                 value={endDate}
                 onChange={e => { setEndDate(e.target.value); setYear(''); setPage(1) }}
                 aria-label={t('结束日期')}
+                className="w-full min-w-0"
+              />
+            </div>
+          </div>
+          <div className="w-full sm:w-[280px]">
+            <label className="text-xs text-muted block mb-1">{t('金额区间')}</label>
+            <div className="flex items-center gap-2">
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={minAmount}
+                onChange={e => { setMinAmount(e.target.value); setPage(1) }}
+                placeholder={t('最低金额')}
+                aria-label={t('最低金额')}
+                className="w-full min-w-0"
+              />
+              <span className="text-xs text-muted shrink-0">{t('至')}</span>
+              <input
+                type="number"
+                min="0"
+                step="0.01"
+                value={maxAmount}
+                onChange={e => { setMaxAmount(e.target.value); setPage(1) }}
+                placeholder={t('最高金额')}
+                aria-label={t('最高金额')}
                 className="w-full min-w-0"
               />
             </div>

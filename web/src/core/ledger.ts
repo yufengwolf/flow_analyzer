@@ -13,6 +13,8 @@ export interface ListFilter {
   keyword?: string           // 模糊匹配对方/说明
   start?: string             // 日期 >=
   end?: string               // 日期 <=
+  minAmount?: number         // 金额 >=（按绝对值大小，与方向无关）
+  maxAmount?: number         // 金额 <=
 }
 
 // 分组维度。'none' 表示不聚合（明细视图），由 listEntriesPage 处理。
@@ -57,6 +59,8 @@ function applyFilter(sql: string, params: any[], f?: ListFilter): string {
   if (f.source) { sql += ' AND source = ?'; params.push(f.source) }
   if (f.start) { sql += ' AND occurred_at >= ?'; params.push(f.start) }
   if (f.end) { sql += ' AND occurred_at <= ?'; params.push(f.end) }
+  if (Number.isFinite(f.minAmount)) { sql += ' AND amount >= ?'; params.push(f.minAmount) }
+  if (Number.isFinite(f.maxAmount)) { sql += ' AND amount <= ?'; params.push(f.maxAmount) }
   if (f.keyword) { sql += ' AND (counterparty LIKE ? OR description LIKE ?)'; params.push(`%${f.keyword}%`, `%${f.keyword}%`) }
   return sql
 }
@@ -72,6 +76,8 @@ function buildWhere(f?: ListFilter): { sql: string; params: any[] } {
   if (f.source) { sql += ' AND source = ?'; params.push(f.source) }
   if (f.start) { sql += ' AND occurred_at >= ?'; params.push(f.start) }
   if (f.end) { sql += ' AND occurred_at <= ?'; params.push(f.end) }
+  if (Number.isFinite(f.minAmount)) { sql += ' AND amount >= ?'; params.push(f.minAmount) }
+  if (Number.isFinite(f.maxAmount)) { sql += ' AND amount <= ?'; params.push(f.maxAmount) }
   if (f.keyword) { sql += ' AND (counterparty LIKE ? OR description LIKE ?)'; params.push(`%${f.keyword}%`, `%${f.keyword}%`) }
   return { sql, params }
 }
