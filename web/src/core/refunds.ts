@@ -3,11 +3,14 @@
 // 规则（用户定案）：
 //   1. 只有交易状态「退款成功」且金额 > 0 的行才是真实退款；「交易分类=退款」但状态
 //      「交易成功」的理财买入退款不算，「说明以退款-开头」只是展示格式也不算
-//   2. 「交易关闭」不是有效订单 —— 它对应的退款两边都忽略，绝不净额化、绝不转成支出
+//   2. 「交易关闭」分两类：原单 收/支=支出 且同订单号退款凑齐原金额 → 支付宝全额退款
+//      把原单改成交易关闭，按全额抵消处理（一正一负、都不计收支）；无退款或
+//      收/支≠支出（购物金充值等）才是真无效订单，两边都忽略，绝不转成支出
 //   3. 每笔退款靠 交易订单号主单号 / 商家订单号 找到实际原单，不做商品说明模糊配对
 //   4. 原单是有效支出（交易成功/支付成功/代付成功）→ 部分退款净额化原单；全额退款则
 //      原单与退款行都保留原始一正一负金额，靠 raw_json 标记「不计收支」直接抵消；
-//      原单无效（交易关闭/不计收支的购物金充值）→ 退款也标记忽略；找不到原单 → 独立退款行扣减
+//      原单无效（交易关闭且无全额退款/不计收支的购物金充值）→ 退款也标记忽略；
+//      找不到原单 → 独立退款行扣减
 //
 // direction 只表达资金流向（支出 / 退款入账），任何处理动作都不改写它；
 // 是否计入收支统一由 counting.ts 读 raw_json 元数据判定。
@@ -34,6 +37,7 @@ interface RawRefundMeta {
   refundId?: number            // 被净额化原单对应的退款 id
   matchedBy?: 'order' | 'merchant' | 'window'
   offset?: boolean            // 全额退款：原单与退款行一正一负均忽略，直接抵消
+  closedOrder?: boolean       // 支付宝「交易关闭」原单：因全额退款而关闭，非无效订单
 }
 
 export interface RefundPairResult {
@@ -100,20 +104,26 @@ function isValidExpense(entry: LedgerEntry, raw: Record<string, unknown>): boole
 
 interface TargetHit { entry: LedgerEntry; how: 'order' | 'merchant' | 'window' }
 
+/** 同订单号退款是否已凑齐「交易关闭」原单：支付宝全额退款会把原单状态改成交易关闭 */
+type ClosedFullCheck = (e: LedgerEntry, raw: Record<string, unknown>) => boolean
+
 /**
  * 找退款实际对应的原订单，只用订单号，不用商品说明猜。
- * 候选里优先有效支出；同号下交易关闭/不计收支的无效订单另作一类。
+ * 候选里优先有效支出；同号下「交易关闭且退款凑齐」按全额抵消处理，
+ * 其余交易关闭/不计收支的无效订单另作一类。
  */
 function findTarget(
   refund: LedgerEntry,
   candidates: LedgerEntry[],
   rawOf: (e: LedgerEntry) => Record<string, unknown>,
-): { valid: TargetHit | null; invalid: TargetHit | null } {
+  isClosedFull?: ClosedFullCheck,
+): { valid: TargetHit | null; closed: TargetHit | null; invalid: TargetHit | null } {
   const rraw = rawOf(refund)
   const rOrder = mainOrder(refund.order_id || String(rraw['交易订单号'] || ''))
   const rMerchant = mainMerchant(String(rraw['商家订单号'] || ''))
 
   let valid: TargetHit | null = null
+  let closed: TargetHit | null = null
   let invalid: TargetHit | null = null
 
   for (const e of candidates) {
@@ -125,11 +135,13 @@ function findTarget(
     const hit: TargetHit = { entry: e, how: orderHit ? 'order' : 'merchant' }
     if (isValidExpense(e, er)) {
       if (!valid || (valid.how !== 'order' && hit.how === 'order')) valid = hit
+    } else if (isClosedFull?.(e, er)) {
+      if (!closed || (closed.how !== 'order' && hit.how === 'order')) closed = hit
     } else if (!invalid) {
       invalid = hit
     }
   }
-  return { valid, invalid }
+  return { valid, closed, invalid }
 }
 
 /**
@@ -261,6 +273,77 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
 
   const refunds = all.filter(e => isRefundLike(e, rawOf(e)))
 
+  // 主单号 → 该单所有「退款成功」的金额合计（含历史已处理的行，幂等）。
+  // 支付宝全额退款把原单改成「交易关闭」，不能只看状态判无效；要看同单退款是否凑齐。
+  const refundTotalByOrder = new Map<string, number>()
+  const refundTotalByMerchant = new Map<string, number>()
+  for (const r of refunds) {
+    const rr = rawOf(r)
+    const o = mainOrder(r.order_id || String(rr['交易订单号'] || ''))
+    const m = mainMerchant(String(rr['商家订单号'] || ''))
+    if (o) refundTotalByOrder.set(o, (refundTotalByOrder.get(o) || 0) + (Number(r.amount) || 0))
+    if (m) refundTotalByMerchant.set(m, (refundTotalByMerchant.get(m) || 0) + (Number(r.amount) || 0))
+  }
+  const isClosedFull: ClosedFullCheck = (e, er) => {
+    const status = String(er['交易状态'] ?? e.status ?? '')
+    if (!/交易关闭|已关闭/.test(status)) return false
+    // 只有原始「支出」才是真实支付；「不计收支」的购物金充值等仍按无效处理
+    if (String(er['收/支'] ?? '') !== '支出') return false
+    const original = Number(e.amount) || 0
+    if (!(original > 0)) return false
+    const o = mainOrder(e.order_id || String(er['交易订单号'] || ''))
+    const m = mainMerchant(String(er['商家订单号'] || ''))
+    const total = Math.max(refundTotalByOrder.get(o) || 0, refundTotalByMerchant.get(m) || 0)
+    return Math.round(total * 100) >= Math.round(original * 100)
+  }
+
+  // 老库迁移：之前把「交易关闭 + 全额退款」两边都标了「原订单无效」。
+  // 现在按同单退款凑齐的事实还原为一正一负、两笔均不计收支的全额抵消。
+  for (const r of refunds) {
+    const meta = refundMeta(r)
+    if (meta.action !== 'ignore' || !/交易关闭/.test(meta.reason || '')) continue
+    if (typeof meta.targetId !== 'number') continue
+    const target = all.find(x => x.id === meta.targetId)
+    if (!target || !isClosedFull(target, rawOf(target))) continue
+
+    const original = Number(target.amount) || 0
+    const tr = rawOf(target)
+    const o = mainOrder(target.order_id || String(tr['交易订单号'] || ''))
+    const m = mainMerchant(String(tr['商家订单号'] || ''))
+    const total = Math.max(refundTotalByOrder.get(o) || 0, refundTotalByMerchant.get(m) || 0)
+    const note = buildNote(original, total, 0, r.occurred_at, true)
+    const description = withNote(target.description, note)
+    tr.__refund_applied = {
+      applied: true, originalAmount: original, refundAmount: Number(r.amount) || 0,
+      totalRefunded: total, refundId: r.id, note, matchedBy: meta.matchedBy ?? 'order',
+      offset: true, closedOrder: true,
+    }
+    target.raw_json = JSON.stringify(tr)
+    db.run('UPDATE ledger_entries SET amount = ?, direction = ?, description = ?, raw_json = ?, category = ?, subcategory = ? WHERE id = ?',
+      [original, 'expense', description, target.raw_json, 'ignore', '', target.id])
+    target.amount = original
+    target.direction = 'expense'
+    target.category = 'ignore'
+    target.subcategory = ''
+    target.description = description
+
+    const rr = rawOf(r)
+    rr.__refund_applied = {
+      applied: true, action: 'net', targetId: target.id, originalAmount: original,
+      refundAmount: Number(r.amount) || 0, totalRefunded: total, note,
+      matchedBy: meta.matchedBy ?? 'order', offset: true, closedOrder: true,
+    }
+    r.raw_json = JSON.stringify(rr)
+    db.run('UPDATE ledger_entries SET direction = ?, category = ?, subcategory = ?, raw_json = ? WHERE id = ?',
+      [r.direction === 'income' ? 'income' : 'refund', 'ignore', '', r.raw_json, r.id])
+    r.direction = r.direction === 'income' ? 'income' : 'refund'
+    r.category = 'ignore'
+    r.subcategory = ''
+    rawCache.delete(target.id)
+    rawCache.delete(r.id)
+    migrated++
+  }
+
   // 原单候选：非退款行、金额 > 0、未被跨平台去重（含被 shouldIgnore 判成 ignore 的交易关闭行）
   const candidates = all.filter(e =>
     Number(e.amount) > 0 && !isDedupActive(e) && !isRefundLike(e, rawOf(e)))
@@ -319,69 +402,87 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
     // 「同金额 + 同对方 + 同账户 + 退款前 24h 窗口」配对。
     // 平台退款（支付宝/微信/京东）才有真实订单号，走订单号/商家单号匹配。
     let valid: TargetHit | null = null
+    let closed: TargetHit | null = null
     let invalid: TargetHit | null = null
     if (isBankSource(r.source)) {
       valid = findBankWindowTarget(r, candidates, rawOf)
     } else {
-      ({ valid, invalid } = findTarget(r, candidates, rawOf))
+      ;({ valid, closed, invalid } = findTarget(r, candidates, rawOf, isClosedFull))
     }
 
-    // 原单是有效支出 → 部分退款净额化；全额退款保留一正一负、靠元数据标记抵消
-    if (valid) {
-      const target = valid.entry
+    // 原单有效支出 → 部分退款净额化 / 全额一正一负抵消；
+    // 原单「交易关闭但同单已退齐」→ 按全额抵消，并把被账单状态吞掉的方向还原为 expense/refund
+    if (valid || closed) {
+      const hit = (valid ?? closed)!
+      const closedFull = !valid && !!closed
+      const target = hit.entry
       const tMeta = refundMeta(target)
       const original = Number(tMeta.originalAmount ?? target.amount) || 0
-      const refunded = Math.round(((Number(tMeta.totalRefunded) || 0) + amt) * 100) / 100
-      const after = Math.round(Math.max(0, original - refunded) * 100) / 100
-      const fullyOffset = Math.round(refunded * 100) >= Math.round(original * 100)
-      const targetAmount = fullyOffset ? original : after
-      // direction 不动：原支出仍是 expense，退款行仍是它原本的 income/refund。
-      // 收款方向是账单事实，不能因为「不计收支」就被覆盖成 ignore。
-      const note = buildNote(original, refunded, after, r.occurred_at, fullyOffset)
+      const cumulative = Math.round(((Number(tMeta.totalRefunded) || 0) + amt) * 100) / 100
       const targetRaw = rawOf(target)
+      // 交易关闭的订单：退款合计已覆盖原金额，用它写备注；多笔退款逐笔进来也不会累加成超额
+      const orderTotal = Math.max(
+        refundTotalByOrder.get(mainOrder(target.order_id || String(targetRaw['交易订单号'] || ''))) || 0,
+        refundTotalByMerchant.get(mainMerchant(String(targetRaw['商家订单号'] || ''))) || 0,
+      )
+      const refunded = closedFull && orderTotal > 0
+        ? Math.round(orderTotal * 100) / 100
+        : cumulative
+      const after = Math.round(Math.max(0, original - refunded) * 100) / 100
+      const fullyOffset = closedFull || Math.round(refunded * 100) >= Math.round(original * 100)
+      const targetAmount = fullyOffset ? original : after
+      // direction 是账单事实：原支出保持/还原为 expense，退款行保持其原始 income/refund
+      const origDirection = target.direction
+      const origRefundDirection = r.direction
+      const targetDirection = closedFull ? 'expense' : origDirection
+      const refundDirection = r.direction === 'income' ? 'income' : 'refund'
+      const note = buildNote(original, refunded, after, r.occurred_at, fullyOffset)
       const targetDescription = withNote(target.description, note)
       targetRaw.__refund_applied = {
         applied: true, originalAmount: original, refundAmount: amt,
-        totalRefunded: refunded, refundId: r.id, note, matchedBy: valid.how, offset: fullyOffset,
+        totalRefunded: refunded, refundId: r.id, note, matchedBy: hit.how,
+        offset: fullyOffset, closedOrder: closedFull || undefined,
       }
       // refundMeta() 读 entry.raw_json，必须同步内存字段，否则同一原单的后续退款
       // 读不到 originalAmount/totalRefunded，会把净额误当原始金额二次扣减
       target.raw_json = JSON.stringify(targetRaw)
-      // 全额抵消：原支出方向保持 expense（账单事实），但分类改 ignore，
-      // 让流水里一眼看出「这笔已被抵消、不计收支」；部分退款保留原分类。
+      // 全额抵消：分类改 ignore，让流水里一眼看出「这笔已被抵消、不计收支」；部分退款保留原分类。
       const origCategory = target.category
       const origSubcategory = target.subcategory
       const targetCategory = fullyOffset ? 'ignore' : origCategory
       const targetSubcategory = fullyOffset ? '' : origSubcategory
-      db.run('UPDATE ledger_entries SET amount = ?, description = ?, raw_json = ?, category = ?, subcategory = ? WHERE id = ?',
-        [targetAmount, targetDescription, JSON.stringify(targetRaw), targetCategory, targetSubcategory, target.id])
+      db.run('UPDATE ledger_entries SET amount = ?, direction = ?, description = ?, raw_json = ?, category = ?, subcategory = ? WHERE id = ?',
+        [targetAmount, targetDirection, targetDescription, JSON.stringify(targetRaw), targetCategory, targetSubcategory, target.id])
       target.category = targetCategory
       target.subcategory = targetSubcategory
+      target.direction = targetDirection
 
       setRefundMeta(db, r, {
         applied: true, action: 'net', targetId: target.id, originalAmount: original,
-        refundAmount: amt, note, matchedBy: valid.how, offset: fullyOffset,
+        refundAmount: amt, note, matchedBy: hit.how, offset: fullyOffset,
+        closedOrder: closedFull || undefined,
       })
-      db.run('UPDATE ledger_entries SET category = ?, subcategory = ? WHERE id = ?',
-        ['ignore', '', r.id])
+      db.run('UPDATE ledger_entries SET direction = ?, category = ?, subcategory = ? WHERE id = ?',
+        [refundDirection, 'ignore', '', r.id])
+      r.direction = refundDirection
       r.category = 'ignore'
       r.subcategory = ''
 
       // 台账：原单与退款行都留痕；全额退款明确记为「正负抵消、两笔均不计收支」
       logChange(db, {
         action: 'refund_net', entry: target,
-        before: { direction: target.direction, amount: original, category: origCategory, subcategory: origSubcategory },
-        after: { direction: target.direction, amount: targetAmount, category: targetCategory, subcategory: targetSubcategory },
+        before: { direction: origDirection, amount: original, category: origCategory, subcategory: origSubcategory },
+        after: { direction: targetDirection, amount: targetAmount, category: targetCategory, subcategory: targetSubcategory },
         reason: fullyOffset ? '全额退款与原支出正负抵消，两笔均不计收支' : '退款冲减原支出',
-        detail: JSON.stringify({ role: 'original', refundId: r.id, note, offset: fullyOffset }),
+        detail: JSON.stringify({ role: 'original', refundId: r.id, note, offset: fullyOffset, closedOrder: closedFull }),
       })
       logChange(db, {
         action: 'refund_net', entry: r,
-        before: { direction: r.direction, amount: Number(r.amount) },
-        after: { direction: r.direction, amount: Number(r.amount) },
+        before: { direction: origRefundDirection, amount: Number(r.amount) },
+        after: { direction: refundDirection, amount: Number(r.amount) },
         reason: fullyOffset ? '全额退款与原支出正负抵消，本行不计收支' : '退款已配对并冲减原支出，本行不计收支',
         detail: JSON.stringify({ role: 'refund-row', targetId: target.id, amountBefore: original,
-          amountAfter: targetAmount, offset: fullyOffset }),
+          amountAfter: targetAmount, offset: fullyOffset, closedOrder: closedFull }),
       })
 
       // 内存同步，供同一原单的后续退款继续累计

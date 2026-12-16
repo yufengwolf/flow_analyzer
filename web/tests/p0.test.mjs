@@ -324,6 +324,102 @@ try {
   await reconcileRefunds()
   assert.equal(globalThis.__FAKE_ROWS__.find(r => r.id === 33).category, 'ignore', '老库已抵消原单的分类应补成 ignore')
 
+  // P0-2e：支付宝全额退款会把原单改成「交易关闭」，应按全额抵消而非无效订单
+  globalThis.__FAKE_ROWS__ = [
+    { id: 41, occurred_at: '2026-11-13 10:48:12', amount: 127.44, direction: 'ignore',
+      source: 'alipay', category: 'ignore', subcategory: '', description: '浴巾',
+      order_id: 'ALI-CLOSED-1', raw_json: JSON.stringify({
+        '交易状态': '交易关闭', '交易订单号': 'ALI-CLOSED-1', '收/支': '支出',
+        __classify_ignored_by: 'status',
+      }) },
+    { id: 42, occurred_at: '2026-11-13 10:49:07', amount: 127.44, direction: 'ignore',
+      source: 'alipay', category: 'ignore', subcategory: '', description: '退款-浴巾',
+      order_id: 'ALI-CLOSED-1_512787', raw_json: JSON.stringify({
+        '交易状态': '退款成功', '交易订单号': 'ALI-CLOSED-1_512787', '收/支': '不计收支',
+      }) },
+  ]
+  const closedFull = await reconcileRefunds()
+  assert.equal(closedFull.paired, 1, '交易关闭且同单全额退款应按全额抵消配对')
+  const closedTarget = globalThis.__FAKE_ROWS__.find(r => r.id === 41)
+  const closedRefund = globalThis.__FAKE_ROWS__.find(r => r.id === 42)
+  assert.equal(closedTarget.direction, 'expense', '交易关闭原单应还原资金流向 expense')
+  assert.equal(closedTarget.amount, 127.44, '交易关闭原单应保留原金额一正一负抵消')
+  assert.equal(closedTarget.category, 'ignore', '全额抵消原单分类应为 ignore')
+  assert.equal(closedRefund.direction, 'refund', '退款行应还原资金流向 refund')
+  assert.equal(closedRefund.category, 'ignore', '全额抵消退款行分类应为 ignore')
+  assert.equal(isCounted(closedTarget), false, '交易关闭全额抵消原单不计入报表')
+  assert.equal(isCounted(closedRefund), false, '交易关闭全额抵消退款不计入报表')
+  const closedMeta = JSON.parse(closedRefund.raw_json).__refund_applied
+  assert.equal(closedMeta.offset, true, '应写入 offset 标记')
+  assert.equal(closedMeta.closedOrder, true, '应标记 closedOrder 来源')
+  assert.ok(closedMeta.note.includes('已全额抵消'), '备注应写明全额抵消')
+  const closedAgain = await reconcileRefunds()
+  assert.equal(closedAgain.paired, 0, '交易关闭抵消不应重复处理')
+
+  // 老库迁移：之前误标「原订单无效（交易关闭）」的两笔，应升级为全额抵消
+  globalThis.__FAKE_ROWS__ = [
+    { id: 43, occurred_at: '2026-06-11 07:32:57', amount: 329.26, direction: 'ignore',
+      source: 'alipay', category: 'ignore', subcategory: '', description: '购物金',
+      order_id: 'ALI-CLOSED-2', raw_json: JSON.stringify({
+        '交易状态': '交易关闭', '交易订单号': 'ALI-CLOSED-2', '收/支': '支出',
+      }) },
+    { id: 44, occurred_at: '2026-06-11 07:36:42', amount: 329.26, direction: 'ignore',
+      source: 'alipay', category: 'ignore', subcategory: '', description: '退款-购物金',
+      order_id: 'ALI-CLOSED-2_123', raw_json: JSON.stringify({
+        '交易状态': '退款成功', '交易订单号': 'ALI-CLOSED-2_123', '收/支': '不计收支',
+        __refund_applied: { applied: true, action: 'ignore', targetId: 43,
+          reason: '原订单无效（交易关闭），两边忽略' },
+      }) },
+  ]
+  await reconcileRefunds()
+  const migratedTarget = globalThis.__FAKE_ROWS__.find(r => r.id === 43)
+  const migratedRefund = globalThis.__FAKE_ROWS__.find(r => r.id === 44)
+  assert.equal(migratedTarget.direction, 'expense', '老库误判原单应还原 expense')
+  assert.equal(migratedRefund.direction, 'refund', '老库误判退款应还原 refund')
+  assert.equal(JSON.parse(migratedRefund.raw_json).__refund_applied.offset, true, '老库误判应升级为 offset')
+
+  // 真无效订单：交易关闭但收/支不是「支出」，仍应两边忽略、不转成支出
+  globalThis.__FAKE_ROWS__ = [
+    { id: 45, occurred_at: '2026-07-01 08:00:00', amount: 88, direction: 'ignore',
+      source: 'alipay', category: 'ignore', subcategory: '', description: '购物金充值',
+      order_id: 'ALI-GOLD', raw_json: JSON.stringify({
+        '交易状态': '交易关闭', '交易订单号': 'ALI-GOLD', '收/支': '不计收支',
+      }) },
+    { id: 46, occurred_at: '2026-07-01 08:01:00', amount: 88, direction: 'refund',
+      source: 'alipay', category: 'ignore', subcategory: '', description: '退款',
+      order_id: 'ALI-GOLD_1', raw_json: JSON.stringify({
+        '交易状态': '退款成功', '交易订单号': 'ALI-GOLD_1', '收/支': '不计收支',
+      }) },
+  ]
+  const stillInvalid = await reconcileRefunds()
+  assert.equal(stillInvalid.ignored, 1, '不计收支的购物金充值退款仍按无效订单忽略')
+  assert.equal(globalThis.__FAKE_ROWS__.find(r => r.id === 45).direction, 'ignore', '真无效订单不应转成支出')
+
+  // 多笔退款凑齐交易关闭原单：第一笔也应识别为全额抵消，不净额化成小额支出
+  globalThis.__FAKE_ROWS__ = [
+    { id: 47, occurred_at: '2026-08-01 08:00:00', amount: 100, direction: 'ignore',
+      source: 'alipay', category: 'ignore', subcategory: '', description: '多笔退款原单',
+      order_id: 'ALI-CLOSED-3', raw_json: JSON.stringify({
+        '交易状态': '交易关闭', '交易订单号': 'ALI-CLOSED-3', '收/支': '支出',
+      }) },
+    { id: 48, occurred_at: '2026-08-01 09:00:00', amount: 60, direction: 'refund',
+      source: 'alipay', category: 'ignore', subcategory: '', description: '退款1',
+      order_id: 'ALI-CLOSED-3_1', raw_json: JSON.stringify({
+        '交易状态': '退款成功', '交易订单号': 'ALI-CLOSED-3_1', '收/支': '不计收支',
+      }) },
+    { id: 49, occurred_at: '2026-08-01 10:00:00', amount: 40, direction: 'refund',
+      source: 'alipay', category: 'ignore', subcategory: '', description: '退款2',
+      order_id: 'ALI-CLOSED-3_2', raw_json: JSON.stringify({
+        '交易状态': '退款成功', '交易订单号': 'ALI-CLOSED-3_2', '收/支': '不计收支',
+      }) },
+  ]
+  const multiClosed = await reconcileRefunds()
+  assert.equal(multiClosed.paired, 2, '两笔退款都应配对到交易关闭原单')
+  const multiTarget = globalThis.__FAKE_ROWS__.find(r => r.id === 47)
+  assert.equal(multiTarget.amount, 100, '多笔退款的交易关闭原单保留原金额')
+  assert.equal(multiTarget.direction, 'expense', '多笔退款原单还原 expense')
+  assert.equal(isCounted(multiTarget), false, '多笔退款抵消原单不计入报表')
+
   // 零金额判定：导入和历史清理共用同一口径，半分以内按 0
   const rulesOut = path.join(tmp, 'rules.cjs')
   await build({

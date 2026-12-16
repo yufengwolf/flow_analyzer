@@ -270,6 +270,14 @@ function rebuildDirection(entry: LedgerEntry, raw: Record<string, unknown>): Par
   const snapshot = (raw as any).__refund_snapshot as { kind?: string } | undefined
   if (snapshot && typeof snapshot === 'object' && snapshot.kind === 'full') return 'ignore'
 
+  // 支付宝「交易关闭 + 同单退款凑齐」已被对账还原为真实资金流向：
+  // 原支出 expense、退款行 refund/income，重算规则不能按状态把它打回 ignore。
+  const settled = (raw as any).__refund_applied as { applied?: boolean; offset?: boolean; closedOrder?: boolean; refundId?: number; targetId?: number } | undefined
+  if (settled?.applied && settled.offset && settled.closedOrder) {
+    if (typeof settled.refundId === 'number') return 'expense'
+    if (typeof settled.targetId === 'number') return entry.direction === 'income' ? 'income' : 'refund'
+  }
+
   // 退款对账只表达「是否计入」（counting.ts 读元数据判定），不再改写 direction。
   // 退款行按下面的状态规则自然判成 refund，原支出保持 expense，
   // 这样流水页金额列能按一正一负分到收入 / 支出两侧。
