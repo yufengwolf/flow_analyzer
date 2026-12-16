@@ -17,25 +17,60 @@ export function mapDirection(raw: string): ParsedRow['direction'] {
   return 'expense'
 }
 
-/** 金额字段自带的退款后缀（京东「7499.00(已全额退款)」→ 0），以及状态里的退款扣减 */
+export interface RefundSnapshot {
+  original: number               // 账单原金额（退款前）
+  refunded: number               // 已退金额
+  kind: 'full' | 'partial'
+  note: string                   // 写入 raw_json，供流水页追溯
+}
+
+/**
+ * 平台快照行自带的退款信息：京东「7499.00(已全额退款)」「343.60(已退款166.18)」、
+ * 微信状态「已退款¥X」。只取一处，避免金额后缀与状态同时命中导致重复扣减。
+ */
+export function refundSnapshot(raw: string, status = ''): RefundSnapshot | null {
+  const text = normalize(raw).replace(/[¥￥, ]/g, '')
+  const m = text.match(/(-?\d+(?:\.\d+)?)(?:\s*\((已全额退款|已退款\s*\d+(?:\.\d+)?)\))?/)
+  if (!m) return null
+  const original = Math.abs(parseFloat(m[1]))
+  if (!Number.isFinite(original) || original <= 0) return null
+
+  let refunded = 0
+  let kind: 'full' | 'partial' = 'partial'
+  if (m[2]) {
+    if (/已全额退款/.test(m[2])) {
+      refunded = original
+      kind = 'full'
+    } else {
+      refunded = parseFloat(m[2].replace(/已退款\s*/, ''))
+    }
+  } else {
+    const sm = String(status || '').match(/(?:已退款|退款)[^\d]*(\d+(?:\.\d+)?)/)
+    if (sm) {
+      const rf = parseFloat(sm[1])
+      if (rf > 0 && rf <= original) {
+        refunded = rf
+        kind = rf >= original - 0.005 ? 'full' : 'partial'
+      }
+    }
+  }
+  if (!(refunded > 0)) return null
+  if (kind === 'full') refunded = original
+  const net = Math.max(0, Math.round((original - refunded) * 100) / 100)
+  const note = kind === 'full'
+    ? `原 ¥${original.toFixed(2)}，已全额退款，保留原金额并忽略`
+    : `原 ¥${original.toFixed(2)}，已退款 ¥${refunded.toFixed(2)}，净额 ¥${net.toFixed(2)}`
+  return { original, refunded, kind, note }
+}
+
+/** 指纹沿用旧口径：全额快照仍按 0 算，避免老库重导指纹漂移 */
 export function parseAmount(raw: string, status = ''): number {
+  const snap = refundSnapshot(raw, status)
+  if (snap) return snap.kind === 'full' ? 0 : Math.round(Math.abs(snap.original - snap.refunded) * 100) / 100
   const text = normalize(raw).replace(/[¥￥, ]/g, '')
   if (!text) return 0
-  const m = text.match(/(-?\d+(?:\.\d+)?)(?:\s*\((已全额退款|已退款\s*\d+(?:\.\d+)?)\))?/)
-  if (!m) {
-    const n = parseFloat(text)
-    return Number.isFinite(n) ? n : 0
-  }
-  let amt = parseFloat(m[1])
-  if (m[2]) {
-    amt = /已全额退款/.test(m[2]) ? 0 : amt - parseFloat(m[2].replace(/已退款\s*/, ''))
-  }
-  const refundM = status.match(/(?:已退款|退款)[^\d]*(\d+(?:\.\d+)?)/)
-  if (refundM) {
-    const rf = parseFloat(refundM[1])
-    if (rf && rf <= amt) amt -= rf
-  }
-  return Math.abs(amt)
+  const n = parseFloat(text)
+  return Number.isFinite(n) ? Math.abs(n) : 0
 }
 
 export function parseDatetime(raw: string): string {

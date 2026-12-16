@@ -265,6 +265,10 @@ function rebuildDirection(entry: LedgerEntry, raw: Record<string, unknown>): Par
       return d as ParsedRow['direction']
     }
   }
+  // 平台快照行的「已全额退款」标记：原金额保留、方向固定 ignore，重分类不能翻回支出
+  const snapshot = (raw as any).__refund_snapshot as { kind?: string } | undefined
+  if (snapshot && typeof snapshot === 'object' && snapshot.kind === 'full') return 'ignore'
+
   // 退款对账标记优先：
   //   - 全额退款抵消的原单（refundId + offset）→ ignore，保留原金额与退款行正负抵消
   //   - 部分退款净额化的支出（refundId）→ 保持 expense，金额已改为净额

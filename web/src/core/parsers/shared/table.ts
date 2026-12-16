@@ -4,7 +4,7 @@
 import type { FingerprintMode, ParsedRow, TableData } from '../types'
 import { parseFundingFromPayment } from '../../funding'
 import { computeFingerprint } from './fingerprint'
-import { isRefundRow, mapDirection, normalize, parseAmount, parseDatetime, shouldIgnore } from './rules'
+import { isRefundRow, mapDirection, normalize, parseAmount, parseDatetime, refundSnapshot, shouldIgnore } from './rules'
 
 export interface TableSpec {
   key: string
@@ -48,13 +48,19 @@ export function parseTableRows(spec: TableSpec, table: TableData): ParsedRow[] {
     const occurredAt = parseDatetime(getField(mapped, spec.fields.occurred))
     if (!occurredAt) continue
     const status = getField(mapped, spec.fields.status)
-    const amount = parseAmount(getField(mapped, spec.fields.amount), status)
+    const rawAmount = getField(mapped, spec.fields.amount)
+    // 指纹仍用旧净额口径；全额快照的库内金额保留原值，便于查询追溯
+    const fingerprintAmount = parseAmount(rawAmount, status)
+    const snapshot = refundSnapshot(rawAmount, status)
+    const amount = snapshot?.kind === 'full' ? snapshot.original : fingerprintAmount
     const direction = mapDirection(getField(mapped, spec.fields.rawDir))
     const description = getField(mapped, spec.fields.description)
     const rawCategory = getField(mapped, spec.fields.rawCategory)
     const finalDir = isRefundRow(status, description, rawCategory, amount)
       ? 'refund'
-      : shouldIgnore(status, direction, amount) ? 'ignore' : direction
+      : snapshot?.kind === 'full' || shouldIgnore(status, direction, amount)
+        ? 'ignore'
+        : direction
     const orderId = getField(mapped, spec.fields.orderId)
     const counterparty = getField(mapped, spec.fields.counterparty)
     const paymentMethod = getField(mapped, spec.fields.paymentMethod)
@@ -64,13 +70,21 @@ export function parseTableRows(spec: TableSpec, table: TableData): ParsedRow[] {
       source: spec.key,
       order_id: orderId,
       occurred_at: occurredAt,
-      amount,
+      amount: fingerprintAmount,
       counterparty,
       description,
       scope,
       raw_json: mapped,
     }, spec.fingerprintMode)
-    const rawForDb = { ...mapped, __account_scope: scope, ...(funding ? { __funding_source: funding } : {}) }
+    const rawForDb = {
+      ...mapped,
+      __account_scope: scope,
+      ...(funding ? { __funding_source: funding } : {}),
+      ...(snapshot ? { __refund_snapshot: {
+        original: snapshot.original, refunded: snapshot.refunded,
+        kind: snapshot.kind, note: snapshot.note,
+      } } : {}),
+    }
     out.push({
       occurred_at: occurredAt,
       amount,

@@ -86,6 +86,42 @@ try {
   const again = parseTableRows(jdSpec, { columns: jdCols, rows: [jdRows[0]] })
   assert.equal(again[0].fingerprint(), parsed[0].fingerprint(), '同一行重导必须得到同一指纹')
 
+  // ===== P0-1b：平台快照行自带退款标记，不再清零删除且必须有备注 =====
+  const snapRows = [
+    ['2026-06-22 00:13:23', '京东平台商户', '手机', '7499.00(已全额退款)', '农行', '交易成功', '不计收支', '手机通讯', 'JD-FULL'],
+    ['2026-06-22 00:13:23', '京东平台商户', '手机', '343.60(已退款166.18)', '农行', '交易成功', '支出', '手机通讯', 'JD-PART'],
+  ]
+  const snapParsed = parseTableRows(jdSpec, { columns: jdCols, rows: snapRows })
+  assert.equal(snapParsed[0].amount, 7499, '京东全额快照应保留原金额，不能再变成 0')
+  assert.equal(snapParsed[0].direction, 'ignore', '京东全额快照应转 ignore')
+  assert.equal(snapParsed[0].raw_json.__refund_snapshot.kind, 'full')
+  assert.ok(snapParsed[0].raw_json.__refund_snapshot.note.includes('已全额退款'), '全额快照必须有可追溯备注')
+  assert.equal(snapParsed[1].amount, 177.42, '京东部分退款快照应存净额 343.60-166.18')
+  assert.equal(snapParsed[1].raw_json.__refund_snapshot.kind, 'partial')
+  assert.ok(snapParsed[1].raw_json.__refund_snapshot.note.includes('原 ¥343.60'), '部分退款必须备注原金额')
+  const mappedFull = Object.fromEntries(jdCols.map((c, i) => [c, snapRows[0][i]]))
+  const oldFullFp = computeFingerprint({
+    source: 'jd', order_id: 'JD-FULL', occurred_at: '2026-06-22 00:13:23', amount: 0,
+    counterparty: '京东平台商户', description: '手机', scope: '', raw_json: mappedFull,
+  }, 'row')
+  assert.equal(snapParsed[0].fingerprint(), oldFullFp, '全额快照指纹仍按旧净额口径，避免老库重导漂移')
+
+  // 微信状态「已退款¥X」同样按净额入库并备注原金额
+  const wxSpec = {
+    key: 'wechat', label: '微信', required: [], fingerprintMode: 'auto',
+    fields: {
+      occurred: ['时间'], counterparty: ['对方'], description: ['商品'], amount: ['金额'],
+      rawCategory: ['类型'], paymentMethod: ['方式'], status: ['状态'],
+      orderId: ['单号'], rawDir: ['收支'],
+    },
+  }
+  const wxCols = ['时间', '对方', '商品', '金额', '方式', '状态', '收支', '类型', '单号']
+  const wxParsed = parseTableRows(wxSpec, { columns: wxCols, rows: [
+    ['2026-08-01 10:00:00', '商户', '商品', '100.00', '零钱', '已退款¥30', '支出', '商户消费', 'WX-1'],
+  ] })
+  assert.equal(wxParsed[0].amount, 70, '微信已退款状态应按净额入库')
+  assert.ok(wxParsed[0].raw_json.__refund_snapshot.note.includes('原 ¥100.00'), '微信部分退款必须备注原金额')
+
   const aliBase = {
     source: 'alipay', occurred_at: '2026-01-01 10:00:00', amount: 100,
     counterparty: '商家', description: '订单', raw_json: {},

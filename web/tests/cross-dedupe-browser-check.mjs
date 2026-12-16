@@ -67,6 +67,9 @@ funding_rows = [
  # 用户实测：只有银行账单、没有平台对应行时，退款应按同金额/对方/账户/时间窗冲减原支出。
  (30,'2026-05-12 10:18:39',9991.19,'income','icbc','支付宝（中国）网络技术有限公司','收入所得',None,{'摘要':'退款','__account_scope':'sxy|5555','对方户名':'支付宝（中国）网络技术有限公司'}),
  (31,'2026-05-12 10:04:03',9991.19,'expense','icbc','支付宝（中国）网络技术有限公司','日常购物',None,{'摘要':'理财','__account_scope':'sxy|5555','对方户名':'支付宝（中国）网络技术有限公司'}),
+ # 用户实测：京东全额退款快照行必须保留原金额+备注；独立退款行忽略且说明原单保留可查
+ (40,'2026-06-22 00:13:23',7499.0,'ignore','jd','京东平台商户','手机通讯',None,{'交易状态':'交易成功','金额':'7499.00(已全额退款)','__refund_snapshot':{'original':7499.0,'refunded':7499.0,'kind':'full','note':'原 ¥7499.00，已全额退款，保留原金额并忽略'}}),
+ (41,'2026-06-22 00:15:55',7499.0,'ignore','jd','京东平台商户','网购',None,{'交易状态':'退款成功','金额':'7499.00'}),
 ]
 for (i,t,a,d,src,cp,cat,funding,extra) in funding_rows:
  raw={'交易摘要':''}
@@ -220,6 +223,21 @@ print(json.dumps([[i,d,a,json.loads(j or '{}').get('__refund_applied',{}).get('m
     [31, 'ignore', 9991.19, 'window'],
   ], `银行退款全额抵消不符: ${JSON.stringify(refunds)}`)
 
+  // 京东快照行：全额退款原金额保留、备注可查；独立退款行忽略并说明原因
+  const snapshotPy = `import sqlite3,sys,json
+c=sqlite3.connect(sys.argv[1])
+r=c.execute("select id,direction,amount,raw_json from ledger_entries where id in (40,41) order by id").fetchall()
+print(json.dumps([[i,d,a,json.loads(j or '{}')] for i,d,a,j in r], ensure_ascii=False))`
+  const snapshotRes = spawnSync('C:/Users/99432/.venv/Scripts/python.exe', ['-c', snapshotPy, dirDb], { encoding: 'utf8' })
+  assert.equal(snapshotRes.status, 0, snapshotRes.stderr)
+  const snapshotRows = JSON.parse(snapshotRes.stdout)
+  assert.equal(snapshotRows.length, 2, '京东快照行与独立退款行都应保留在库里')
+  assert.equal(snapshotRows[0][1], 'ignore', '京东全额快照应被忽略')
+  assert.equal(snapshotRows[0][2], 7499, '京东全额快照金额应保留原值')
+  assert.equal(snapshotRows[0][3].__refund_snapshot.kind, 'full')
+  assert.equal(snapshotRows[1][1], 'ignore', '京东独立退款行应被忽略')
+  assert.ok(String(snapshotRows[1][3].__refund_applied.note || '').includes('京东快照行'), '独立退款行应写明忽略原因')
+
   // 流水页：同对方聚合的平台列应显示全部平台（农业银行 / 支付宝 / 微信）
   await navigate('/ledger')
   assert.ok(await waitFor('document.body.innerText.includes("测试商户")'), '流水页未加载')
@@ -230,6 +248,18 @@ print(json.dumps([[i,d,a,json.loads(j or '{}').get('__refund_applied',{}).get('m
   assert.ok(groupText.includes('农业银行'), '分组平台列缺少农业银行')
   assert.ok(groupText.includes('支付宝'), '分组平台列缺少支付宝')
   assert.ok(groupText.includes('微信'), '分组平台列缺少微信')
+
+  // 京东全额快照行：流水里必须能查到、金额保留原值、备注写明已全额退款
+  assert.ok(await evaluate(`(() => {
+    const tr = [...document.querySelectorAll('tr')].find(x => x.textContent.includes('京东平台商户') && !x.querySelector('[data-entry-id]'));
+    if (!tr) return false; tr.click(); return true;
+  })()`), '未找到京东平台商户分组行')
+  assert.ok(await waitFor('!!document.querySelector("[data-entry-id=\\"40\\"]")'), '京东分组未展开')
+  const jdFullRow = await evaluate(`document.querySelector('[data-entry-id="40"]')?.textContent || ''`)
+  assert.ok(jdFullRow.includes('已全额退款'), `京东全额快照未显示备注: ${jdFullRow}`)
+  assert.ok(jdFullRow.includes('7,499.00') || jdFullRow.includes('7499.00'), `京东全额快照金额未保留: ${jdFullRow}`)
+  const jdRefundRow = await evaluate(`document.querySelector('[data-entry-id="41"]')?.textContent || ''`)
+  assert.ok(jdRefundRow.includes('京东快照行'), `京东独立退款行未显示忽略原因: ${jdRefundRow}`)
 
   // 展开分组，银行被去重的那笔应显示「跨平台去重」且有「撤销去重」按钮
   assert.ok(await evaluate(`(() => {

@@ -255,6 +255,7 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
     if (r.source === 'jd') {
       setRefundMeta(db, r, {
         applied: true, action: 'ignore', refundAmount: amt,
+        note: '京东快照行已自带退款标记，独立退款行忽略（原单保留可查）',
         reason: '京东金额已净额化，忽略独立退款行',
       })
       db.run('UPDATE ledger_entries SET direction = ?, category = ?, subcategory = ? WHERE id = ?',

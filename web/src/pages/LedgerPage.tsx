@@ -60,6 +60,12 @@ function getRowMark(r: LedgerEntry): RowMark | null {
   if (dd && typeof dd === 'object' && (dd as any).applied && !(dd as any).restored) {
     return { kind: 'dedup', text: `跨平台去重·${String((dd as any).platform || '')}`, full: '与平台账单重复，已忽略银行扣款', tone: 'text-blue' }
   }
+  const snapshot = raw.__refund_snapshot
+  if (snapshot && typeof snapshot === 'object') {
+    const full = String((snapshot as any).note || '')
+    const text = (snapshot as any).kind === 'full' ? '已全额退款 · 已忽略' : '已退款 · 净额记账'
+    return { kind: 'refund', text, full: full || text, tone: 'text-accent2' }
+  }
   const refund = raw.__refund_applied
   if (refund && typeof refund === 'object') {
     if (typeof refund.note === 'string' && refund.note) {
