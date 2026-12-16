@@ -2,6 +2,7 @@
 // 口径与 reports.ts 一致：支出报表带 refund 做净额扣减，退款以负数计入金额、但不计消费笔数。
 
 import type { LedgerEntry } from './types'
+import { isCounted } from './counting'
 
 export interface Bucket { key: string; amount: number; count: number }
 
@@ -72,6 +73,8 @@ function bumpCount<K>(map: Map<K, number>, key: K) {
  * 即只包含 direction=expense 与 direction=refund 的行；调用方负责按 owner/日期过滤。
  */
 export function buildInsights(rows: LedgerEntry[]): SpendingInsights {
+  // 调用方传支出侧行；这里再按统一口径剔除已抵消/已去重行，避免遗漏直接调用。
+  rows = rows.filter(r => isCounted(r) && (r.direction === 'expense' || r.direction === 'refund'))
   const weekdayAmt = new Map<string, number>()
   const weekdayCnt = new Map<string, number>()
   const hourAmt = new Map<number, number>()

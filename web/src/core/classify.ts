@@ -265,22 +265,14 @@ function rebuildDirection(entry: LedgerEntry, raw: Record<string, unknown>): Par
       return d as ParsedRow['direction']
     }
   }
-  // 平台快照行的「已全额退款」标记：原金额保留、方向固定 ignore，重分类不能翻回支出
+  // 平台快照行「已全额退款」：金额保留供追溯、方向固定 ignore（账单原本就是不计收支），
+  // 不受退款对账模型调整影响。
   const snapshot = (raw as any).__refund_snapshot as { kind?: string } | undefined
   if (snapshot && typeof snapshot === 'object' && snapshot.kind === 'full') return 'ignore'
 
-  // 退款对账标记优先：
-  //   - 全额退款抵消的原单（refundId + offset）→ ignore，保留原金额与退款行正负抵消
-  //   - 部分退款净额化的支出（refundId）→ 保持 expense，金额已改为净额
-  //   - 已配对的退款行（meta 带 targetId / applied=true）→ ignore
-  //   - 独立退款行（applied=false）→ refund
-  const refundMeta = (raw as any).__refund_applied as
-    { applied?: boolean; refundId?: number; targetId?: number; offset?: boolean } | undefined
-  if (refundMeta && typeof refundMeta === 'object') {
-    if (typeof refundMeta.refundId === 'number') return refundMeta.offset ? 'ignore' : 'expense'
-    if (refundMeta.applied === true) return 'ignore'
-    if (refundMeta.applied === false) return 'refund'
-  }
+  // 退款对账只表达「是否计入」（counting.ts 读元数据判定），不再改写 direction。
+  // 退款行按下面的状态规则自然判成 refund，原支出保持 expense，
+  // 这样流水页金额列能按一正一负分到收入 / 支出两侧。
 
   const status = String(raw['交易状态'] ?? raw['当前状态'] ?? entry.status ?? '')
   const summary = String(raw['摘要'] ?? raw['交易摘要'] ?? '')

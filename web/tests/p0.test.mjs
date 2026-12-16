@@ -20,20 +20,15 @@ export function getDB() {
     },
     run(sql, params = []) {
       const s = String(sql)
+      if (!s.includes('UPDATE ledger_entries')) return
       const row = rows.find(r => r.id === params[params.length - 1])
       if (!row) return
-      if (s.includes('SET raw_json = ?')) {
-        row.raw_json = params[0]
-      } else if (s.includes('SET amount = ?')) {
-        row.amount = params[0]
-        row.direction = params[1]
-        row.description = params[2]
-        row.raw_json = params[3]
-      } else if (s.includes('SET direction = ?')) {
-        row.direction = params[0]
-        row.category = params[1]
-        row.subcategory = params[2]
-      }
+      // 按实际 SET 列赋值，兼容 refunds.ts 去掉 direction 后的 UPDATE。
+      // 注意：本段代码在模板字符串里，正则的反斜杠必须双写。
+      const setMatch = s.match(/SET ([\\s\\S]+?) WHERE/)
+      if (!setMatch) return
+      const cols = setMatch[1].split(',').map(c => c.trim().replace(/=\\s*\\?$/, '').trim())
+      cols.forEach((col, i) => { row[col] = params[i] })
     },
     async save() {},
   }
@@ -156,6 +151,13 @@ try {
   })
   const { reconcileRefunds } = require(refundsOut)
 
+  const countingOut = path.join(tmp, 'counting.cjs')
+  await build({
+    entryPoints: [path.join(root, 'src/core/counting.ts')],
+    outfile: countingOut, bundle: true, platform: 'node', format: 'cjs', target: 'node20', logLevel: 'silent',
+  })
+  const { isCounted } = require(countingOut)
+
   const refundRow = {
     id: 1, occurred_at: '2026-01-02 10:00:00', amount: 100, direction: 'refund',
     source: 'alipay', category: 'ignore', subcategory: '', description: '退款',
@@ -182,9 +184,11 @@ try {
   assert.equal(second.totalDeducted, 100, '本次应扣减 100')
   const rowsAfter = globalThis.__FAKE_ROWS__
   const platformTarget = rowsAfter.find(r => r.id === 2)
-  assert.equal(platformTarget.direction, 'ignore', '全额退款原单应转 ignore')
+  assert.equal(platformTarget.direction, 'expense', '全额退款原单保留资金流向 expense，不改写为 ignore')
   assert.equal(platformTarget.amount, 100, '全额退款原单应保留原始金额与退款行抵消')
-  assert.equal(rowsAfter.find(r => r.id === 1).direction, 'ignore', '退款行应转为 ignore')
+  assert.equal(rowsAfter.find(r => r.id === 1).direction, 'refund', '退款行保留资金流向 refund，不改写为 ignore')
+  assert.equal(isCounted(platformTarget), false, '全额抵消的原支出不计入报表')
+  assert.equal(isCounted(rowsAfter.find(r => r.id === 1)), false, '已配对的退款行不计入报表')
 
   const third = await reconcileRefunds()
   assert.equal(third.paired, 0, '第三次执行不应重复扣减')
@@ -207,10 +211,12 @@ try {
   const bankFirst = await reconcileRefunds()
   assert.equal(bankFirst.paired, 1, '银行退款应按窗口配对原支出')
   const bankTarget = globalThis.__FAKE_ROWS__.find(r => r.id === 11)
-  assert.equal(bankTarget.direction, 'ignore', '银行全额退款原支出应转 ignore')
+  assert.equal(bankTarget.direction, 'expense', '银行全额退款原支出保留 expense 方向')
   assert.equal(bankTarget.amount, 9991.19, '银行全额退款原支出应保留原金额与退款行抵消')
   const bankRefundRow = globalThis.__FAKE_ROWS__.find(r => r.id === 12)
-  assert.equal(bankRefundRow.direction, 'ignore', '银行退款行应转忽略')
+  assert.equal(bankRefundRow.direction, 'income', '银行退款行保留原始入账方向 income（流水页显示收入列）')
+  assert.equal(isCounted(bankTarget), false, '银行全额抵消原支出不计入报表')
+  assert.equal(isCounted(bankRefundRow), false, '银行已配对退款行不计入报表')
   const bankMeta = JSON.parse(bankRefundRow.raw_json).__refund_applied
   assert.equal(bankMeta.matchedBy, 'window', '应记录窗口配对来源')
   const bankAgain = await reconcileRefunds()
@@ -243,7 +249,7 @@ try {
   const crossDayMeta = JSON.parse(globalThis.__FAKE_ROWS__.find(r => r.id === 22).raw_json).__refund_applied
   assert.equal(crossDayMeta.matchedBy, 'window', '跨天配对应记录 window 来源')
   const crossDayTarget = globalThis.__FAKE_ROWS__.find(r => r.id === 21)
-  assert.equal(crossDayTarget.direction, 'ignore', '跨天全额退款原单也应转 ignore')
+  assert.equal(crossDayTarget.direction, 'expense', '跨天全额退款原单保留 expense 方向')
   assert.equal(crossDayTarget.amount, 88.8, '跨天全额退款原单应保留原金额')
 
   globalThis.__FAKE_ROWS__ = [
@@ -270,6 +276,28 @@ try {
   const partialTarget = globalThis.__FAKE_ROWS__.find(r => r.id === 25)
   assert.equal(partialTarget.direction, 'expense', '部分退款原单仍为支出')
   assert.equal(partialTarget.amount, 70, '部分退款原单应改为净额')
+  assert.equal(isCounted(partialTarget), true, '部分退款净额化后的原支出仍计入报表')
+  assert.equal(isCounted(globalThis.__FAKE_ROWS__.find(r => r.id === 26)), false, '已配对退款行不计入')
+
+  // 老库迁移：历史版本把已抵消两笔都写成 ignore，重跑对账时应还原资金流向
+  globalThis.__FAKE_ROWS__ = [
+    { id: 31, occurred_at: '2026-03-01 10:00:00', amount: 50, direction: 'ignore',
+      source: 'alipay', category: 'ignore', subcategory: '', description: '购买',
+      order_id: 'OLD-1', raw_json: JSON.stringify({
+        '交易状态': '交易成功', '交易订单号': 'OLD-1', '收/支': '支出',
+        __refund_applied: { applied: true, refundId: 32, offset: true },
+      }) },
+    { id: 32, occurred_at: '2026-03-01 11:00:00', amount: 50, direction: 'ignore',
+      source: 'alipay', category: 'ignore', subcategory: '', description: '退款',
+      order_id: 'OLD-1', raw_json: JSON.stringify({
+        '交易状态': '退款成功', '交易订单号': 'OLD-1', '收/支': '不计收支',
+        __refund_applied: { applied: true, action: 'net', targetId: 31, offset: true },
+      }) },
+  ]
+  await reconcileRefunds()
+  assert.equal(globalThis.__FAKE_ROWS__.find(r => r.id === 31).direction, 'expense', '老库抵消原单应还原为 expense')
+  assert.equal(globalThis.__FAKE_ROWS__.find(r => r.id === 32).direction, 'refund', '老库已处理退款行应还原为 refund')
+  assert.equal(isCounted(globalThis.__FAKE_ROWS__.find(r => r.id === 31)), false, '还原方向后仍不计入报表')
 
   // 零金额判定：导入和历史清理共用同一口径，半分以内按 0
   const rulesOut = path.join(tmp, 'rules.cjs')
@@ -284,7 +312,7 @@ try {
   assert.equal(isZeroAmount(0.01), false, '真实一分钱不应被过滤')
   assert.equal(isZeroAmount('12.30'), false, '正常金额不应被过滤')
 
-  console.log('P0 regression tests passed: fingerprint v3 + refund retry / 24h window / full-offset vs partial net + zero-amount filter')
+  console.log('P0 regression tests passed: fingerprint v3 + refund retry / 24h window / direction-preserving offset + legacy migration + zero-amount filter')
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }

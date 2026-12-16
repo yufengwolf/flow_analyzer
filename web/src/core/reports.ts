@@ -4,6 +4,7 @@
 import type { LedgerEntry } from './types'
 import { Decimal } from 'decimal.js'
 import { UNCATEGORIZED } from './constants'
+import { expenseSideRows, incomeSideRows } from './counting'
 
 export type ReportKind = 'expense' | 'income'
 export type ReportGrain = 'day' | 'month' | 'week' | 'year'
@@ -99,10 +100,9 @@ export function buildReport(
   opts: { grain: ReportGrain; kind: ReportKind; owner?: string; start?: string; end?: string } = { grain: 'month', kind: 'expense' },
 ): Report {
   const { grain = 'month', kind = 'expense', owner = '', start, end } = opts
-  // 支出报表要带上独立退款行做净额扣减；收入报表绝不带退款
-  let filtered = kind === 'expense'
-    ? rows.filter(r => r.direction === 'expense' || r.direction === 'refund')
-    : rows.filter(r => r.direction === kind)
+  // 支出报表带独立退款做净额扣减；已抵消/已去重的行由 counting 统一排除，
+  // 无论其 direction 是 expense 还是 refund。收入报表绝不带退款。
+  let filtered = kind === 'expense' ? expenseSideRows(rows) : incomeSideRows(rows)
   if (owner) filtered = filtered.filter(r => r.owner === owner)
   if (start) filtered = filtered.filter(r => r.occurred_at >= start)
   if (end) filtered = filtered.filter(r => r.occurred_at <= end)

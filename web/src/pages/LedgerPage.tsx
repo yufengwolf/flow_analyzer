@@ -34,6 +34,12 @@ function shortCounterparties(names: string | undefined): string {
   return parts.slice(0, 2).join(' / ') + (parts.length > 2 ? '…' : '')
 }
 
+// 金额落在哪一列，只由资金流向决定：退款与收入一样是「钱进来」，落收入列；
+// 支出、转账、被忽略的原单落支出列。是否计入收支是另一回事，由备注标记表达。
+function isCreditSide(d: LedgerEntry['direction']): boolean {
+  return d === 'income' || d === 'refund'
+}
+
 // 所有「不进收支但必须保留用于对账」的行都要有可见原因标记。
 // 优先级：人工 > 内部转账归一 > 跨平台去重 > 退款对账 > 0 元 > 白名单 / 状态忽略 > 转账。
 type MarkKind = 'manual' | 'transfer' | 'dedup' | 'net' | 'refund' | 'zero' | 'whitelist' | 'status' | 'transfer-dir' | 'ignore'
@@ -553,9 +559,9 @@ export default function LedgerPage() {
                     <span className={`mr-1 ${directionColor(r.direction)}`}>{t(formatDirection(r.direction))}</span>
                     {r.description || r.raw_category}
                   </td>
-                  <td className="text-right font-mono text-accent">{r.direction === 'income' ? amount : '-'}</td>
+                  <td className="text-right font-mono text-accent">{isCreditSide(r.direction) ? amount : '-'}</td>
                   <td className={`text-right font-mono ${r.direction === 'expense' ? 'text-accent2' : 'text-muted'}`}>
-                    {r.direction === 'expense' || r.direction === 'refund' || r.direction === 'ignore' || r.direction === 'transfer' ? amount : '-'}
+                    {!isCreditSide(r.direction) ? amount : '-'}
                   </td>
                   <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category || '-'}</td>
                   {renderEntryNote(r)}
@@ -647,9 +653,9 @@ export default function LedgerPage() {
                           <span className={`mr-1 ${directionColor(r.direction)}`}>{t(formatDirection(r.direction))}</span>
                           {r.description || r.raw_category}
                         </td>
-                        <td className="text-right font-mono text-accent">{r.direction === 'income' ? amount : '-'}</td>
+                        <td className="text-right font-mono text-accent">{isCreditSide(r.direction) ? amount : '-'}</td>
                         <td className={`text-right font-mono ${r.direction === 'expense' ? 'text-accent2' : 'text-muted'}`}>
-                          {r.direction === 'expense' || r.direction === 'refund' || r.direction === 'ignore' || r.direction === 'transfer' ? amount : '-'}
+                          {!isCreditSide(r.direction) ? amount : '-'}
                         </td>
                         {showCategoryCol && <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category}</td>}
                         {renderEntryNote(r)}

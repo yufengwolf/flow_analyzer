@@ -6,9 +6,11 @@
 //   2. 「交易关闭」不是有效订单 —— 它对应的退款两边都忽略，绝不净额化、绝不转成支出
 //   3. 每笔退款靠 交易订单号主单号 / 商家订单号 找到实际原单，不做商品说明模糊配对
 //   4. 原单是有效支出（交易成功/支付成功/代付成功）→ 部分退款净额化原单；全额退款则
-//      原单与退款行保留原始一正一负金额、两笔都 ignore 直接抵消；原单无效（交易关闭/
-//      不计收支的购物金充值）→ 退款也忽略；找不到原单 → 保留独立退款行，报表扣减
+//      原单与退款行都保留原始一正一负金额，靠 raw_json 标记「不计收支」直接抵消；
+//      原单无效（交易关闭/不计收支的购物金充值）→ 退款也标记忽略；找不到原单 → 独立退款行扣减
 //
+// direction 只表达资金流向（支出 / 退款入账），任何处理动作都不改写它；
+// 是否计入收支统一由 counting.ts 读 raw_json 元数据判定。
 // 幂等：靠 raw_json.__refund_applied，重复执行不二次扣减。
 
 import { getDB, type FlowDB } from './storage'
@@ -204,6 +206,27 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
     return raw
   }
 
+  // 老库兼容：历史版本把已抵消/已忽略的两笔都写成 direction='ignore'，
+  // 丢失了退款「钱进来」的方向。按元数据把方向还原为原始资金流向，
+  // 让流水页金额列能正确分到收入/支出；计入与否仍由 counting 判定，报表不变。
+  let migrated = 0
+  for (const e of all) {
+    if (e.direction !== 'ignore') continue
+    const meta = refundMeta(e)
+    if (!meta.applied) continue
+    const raw = rawOf(e)
+    const status = String(raw['交易状态'] ?? e.status ?? '')
+    const summary = String(raw['摘要'] ?? raw['交易摘要'] ?? '')
+    // 原支出被净额化/抵消：恢复为 expense；退款行：恢复为原始退款方向
+    const restoredDirection: LedgerEntry['direction'] =
+      typeof meta.refundId === 'number' ? 'expense'
+        : /退款成功|退款退/.test(status) || isBankRefund(summary || status, Number(e.amount)) ? 'refund'
+          : 'income'
+    db.run('UPDATE ledger_entries SET direction = ? WHERE id = ?', [restoredDirection, e.id])
+    e.direction = restoredDirection
+    migrated++
+  }
+
   // 平台严格认「退款成功」；银行认摘要「退款」（老库方向可能是 income）
   // 已跨平台去重的行为平台重复流水，不再参与银行退款对账。
   const isDedupActive = (e: LedgerEntry): boolean => {
@@ -258,12 +281,12 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
         note: '京东快照行已自带退款标记，独立退款行忽略（原单保留可查）',
         reason: '京东金额已净额化，忽略独立退款行',
       })
-      db.run('UPDATE ledger_entries SET direction = ?, category = ?, subcategory = ? WHERE id = ?',
-        ['ignore', 'ignore', '', r.id])
+      db.run('UPDATE ledger_entries SET category = ?, subcategory = ? WHERE id = ?',
+        ['ignore', '', r.id])
       logChange(db, {
         action: 'refund_ignore', entry: r,
         before: { direction: r.direction, amount: Number(r.amount) },
-        after: { direction: 'ignore', amount: Number(r.amount) },
+        after: { direction: r.direction, amount: Number(r.amount) },
         reason: '京东金额已净额化，忽略独立退款行',
         detail: JSON.stringify({ source: 'jd', role: 'refund-row' }),
       })
@@ -284,7 +307,7 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       if (windowHit) valid = windowHit
     }
 
-    // 原单是有效支出 → 部分退款净额化；全额退款保留一正一负、两笔都 ignore 直接抵消
+    // 原单是有效支出 → 部分退款净额化；全额退款保留一正一负、靠元数据标记抵消
     if (valid) {
       const target = valid.entry
       const tMeta = refundMeta(target)
@@ -293,7 +316,8 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       const after = Math.round(Math.max(0, original - refunded) * 100) / 100
       const fullyOffset = Math.round(refunded * 100) >= Math.round(original * 100)
       const targetAmount = fullyOffset ? original : after
-      const targetDirection = fullyOffset ? 'ignore' : 'expense'
+      // direction 不动：原支出仍是 expense，退款行仍是它原本的 income/refund。
+      // 收款方向是账单事实，不能因为「不计收支」就被覆盖成 ignore。
       const note = buildNote(original, refunded, after, r.occurred_at, fullyOffset)
       const targetRaw = rawOf(target)
       const targetDescription = withNote(target.description, note)
@@ -304,36 +328,35 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       // refundMeta() 读 entry.raw_json，必须同步内存字段，否则同一原单的后续退款
       // 读不到 originalAmount/totalRefunded，会把净额误当原始金额二次扣减
       target.raw_json = JSON.stringify(targetRaw)
-      db.run('UPDATE ledger_entries SET amount = ?, direction = ?, description = ?, raw_json = ? WHERE id = ?',
-        [targetAmount, targetDirection, targetDescription, JSON.stringify(targetRaw), target.id])
+      db.run('UPDATE ledger_entries SET amount = ?, description = ?, raw_json = ? WHERE id = ?',
+        [targetAmount, targetDescription, JSON.stringify(targetRaw), target.id])
 
       setRefundMeta(db, r, {
         applied: true, action: 'net', targetId: target.id, originalAmount: original,
         refundAmount: amt, note, matchedBy: valid.how, offset: fullyOffset,
       })
-      db.run('UPDATE ledger_entries SET direction = ?, category = ?, subcategory = ? WHERE id = ?',
-        ['ignore', 'ignore', '', r.id])
+      db.run('UPDATE ledger_entries SET category = ?, subcategory = ? WHERE id = ?',
+        ['ignore', '', r.id])
 
       // 台账：原单与退款行都留痕；全额退款明确记为「正负抵消、两笔均不计收支」
       logChange(db, {
         action: 'refund_net', entry: target,
         before: { direction: target.direction, amount: original, category: target.category, subcategory: target.subcategory },
-        after: { direction: targetDirection, amount: targetAmount, category: target.category, subcategory: target.subcategory },
+        after: { direction: target.direction, amount: targetAmount, category: target.category, subcategory: target.subcategory },
         reason: fullyOffset ? '全额退款与原支出正负抵消，两笔均不计收支' : '退款冲减原支出',
         detail: JSON.stringify({ role: 'original', refundId: r.id, note, offset: fullyOffset }),
       })
       logChange(db, {
         action: 'refund_net', entry: r,
         before: { direction: r.direction, amount: Number(r.amount) },
-        after: { direction: 'ignore', amount: Number(r.amount) },
-        reason: fullyOffset ? '全额退款与原支出正负抵消，本行不计收支' : '退款已配对并冲减原支出，本行不再计入收支',
+        after: { direction: r.direction, amount: Number(r.amount) },
+        reason: fullyOffset ? '全额退款与原支出正负抵消，本行不计收支' : '退款已配对并冲减原支出，本行不计收支',
         detail: JSON.stringify({ role: 'refund-row', targetId: target.id, amountBefore: original,
           amountAfter: targetAmount, offset: fullyOffset }),
       })
 
       // 内存同步，供同一原单的后续退款继续累计
       target.amount = targetAmount
-      target.direction = targetDirection
       target.description = targetDescription
       rawCache.delete(r.id)
 
@@ -353,12 +376,12 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
         applied: true, action: 'ignore', targetId: invalid.entry.id,
         refundAmount: amt, reason: `原订单无效（${String(rawOf(invalid.entry)['交易状态'] || '非有效支出')}），两边忽略`,
       })
-      db.run('UPDATE ledger_entries SET direction = ?, category = ?, subcategory = ? WHERE id = ?',
-        ['ignore', 'ignore', '', r.id])
+      db.run('UPDATE ledger_entries SET category = ?, subcategory = ? WHERE id = ?',
+        ['ignore', '', r.id])
       logChange(db, {
         action: 'refund_ignore', entry: r,
         before: { direction: r.direction, amount: Number(r.amount) },
-        after: { direction: 'ignore', amount: Number(r.amount) },
+        after: { direction: r.direction, amount: Number(r.amount) },
         reason: '原订单无效，两边忽略',
         detail: JSON.stringify({ role: 'refund-row', targetId: invalid.entry.id }),
       })
@@ -402,7 +425,7 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
     })
   }
 
-  if (result.paired || result.ignored || result.unmatched) await db.save()
+  if (result.paired || result.ignored || result.unmatched || migrated) await db.save()
   return result
 }
 

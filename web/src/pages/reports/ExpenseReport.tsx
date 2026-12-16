@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import type { LedgerEntry } from '@/core/types'
 import { buildReport, type OwnerReport } from '@/core/reports'
 import { buildInsights, type SpendingInsights } from '@/core/insights'
+import { expenseSideRows } from '@/core/counting'
 import type { PeriodGrain } from '@/core/analytics'
 import { formatAmount } from '@/utils/format'
 import { useI18n } from '@/i18n'
@@ -22,8 +23,7 @@ export default function ExpenseReport({ rows, owner, grain }: { rows: LedgerEntr
   )
   // 消费习惯：支出 + 独立退款净额扣减
   const insights: SpendingInsights = useMemo(() => {
-    const filtered = rows.filter(r => r.direction === 'expense' || r.direction === 'refund')
-      .filter(r => !owner || r.owner === owner)
+    const filtered = expenseSideRows(rows).filter(r => !owner || r.owner === owner)
     return buildInsights(filtered as any)
   }, [rows, owner])
 

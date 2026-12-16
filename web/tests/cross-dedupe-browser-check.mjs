@@ -210,18 +210,21 @@ print(json.dumps([[i,d,bool(json.loads(j or '{}').get('__cross_dedup',{}).get('a
     [22, 'ignore', true], [23, 'ignore', true],
   ], `卡尾号去重三态不符: ${JSON.stringify(dirs)}`)
 
-  // 银行退款窗口配对：用户样例的两笔 9991.19（无平台对应行）→ 全额抵消，两笔都转 ignore 并保留原始正负金额
+  // 银行退款窗口配对：用户样例的两笔 9991.19 → 全额抵消，方向保留一正一负（退款 income / 原支出 expense），靠元数据不计收支
   const refundPy = `import sqlite3,sys,json
 c=sqlite3.connect(sys.argv[1])
 r=c.execute("select id,direction,amount,raw_json from ledger_entries where id in (30,31) order by id").fetchall()
-print(json.dumps([[i,d,a,json.loads(j or '{}').get('__refund_applied',{}).get('matchedBy','')] for i,d,a,j in r]))`
+print(json.dumps([[i,d,a,json.loads(j or '{}').get('__refund_applied',{}).get('matchedBy',''),json.loads(j or '{}').get('__refund_applied',{}).get('offset',False)] for i,d,a,j in r]))`
   const refundRes = spawnSync('C:/Users/99432/.venv/Scripts/python.exe', ['-c', refundPy, dirDb], { encoding: 'utf8' })
   assert.equal(refundRes.status, 0, refundRes.stderr)
   const refunds = JSON.parse(refundRes.stdout)
   assert.deepEqual(refunds, [
-    [30, 'ignore', 9991.19, 'window'],
-    [31, 'ignore', 9991.19, 'window'],
+    [30, 'income', 9991.19, 'window', true],
+    [31, 'expense', 9991.19, 'window', true],
   ], `银行退款全额抵消不符: ${JSON.stringify(refunds)}`)
+
+  // 报表不计入：抵消的两笔都不应体现在支出/收入合计里（用收入视图的合计反查）
+  assert.ok(refunds.every(r => r[4] === true), '全额抵消两笔都应带 offset 标记')
 
   // 京东快照行：全额退款原金额保留、备注可查；独立退款行忽略并说明原因
   const snapshotPy = `import sqlite3,sys,json
@@ -235,7 +238,7 @@ print(json.dumps([[i,d,a,json.loads(j or '{}')] for i,d,a,j in r], ensure_ascii=
   assert.equal(snapshotRows[0][1], 'ignore', '京东全额快照应被忽略')
   assert.equal(snapshotRows[0][2], 7499, '京东全额快照金额应保留原值')
   assert.equal(snapshotRows[0][3].__refund_snapshot.kind, 'full')
-  assert.equal(snapshotRows[1][1], 'ignore', '京东独立退款行应被忽略')
+  assert.equal(snapshotRows[1][1], 'refund', '京东独立退款行保留退款资金方向（流水页显示收入列）')
   assert.ok(String(snapshotRows[1][3].__refund_applied.note || '').includes('京东快照行'), '独立退款行应写明忽略原因')
 
   // 流水页：同对方聚合的平台列应显示全部平台（农业银行 / 支付宝 / 微信）
@@ -260,6 +263,36 @@ print(json.dumps([[i,d,a,json.loads(j or '{}')] for i,d,a,j in r], ensure_ascii=
   assert.ok(jdFullRow.includes('7,499.00') || jdFullRow.includes('7499.00'), `京东全额快照金额未保留: ${jdFullRow}`)
   const jdRefundRow = await evaluate(`document.querySelector('[data-entry-id="41"]')?.textContent || ''`)
   assert.ok(jdRefundRow.includes('京东快照行'), `京东独立退款行未显示忽略原因: ${jdRefundRow}`)
+
+  // 全额抵消两笔按资金流向分列：退款进收入列、原支出进支出列（一正一负）
+  // 列顺序：时间 / 描述 / 收入 / 支出 / 分类 / 备注 / 操作
+  // 收入列 class 含 text-accent，支出列含 text-accent2/text-muted；用 class 精确取两列金额
+  const colsOf = async (id) => evaluate(`(() => {
+    const tr = document.querySelector('[data-entry-id="${id}"]');
+    if (!tr) return null;
+    const td = [...tr.querySelectorAll('td')];
+    const income = td.find(x => x.className.includes('font-mono') && x.className.includes('text-accent') && !x.className.includes('text-accent2'));
+    const expense = td.find(x => x.className.includes('font-mono') && (x.className.includes('text-accent2') || x.className.includes('text-muted')));
+    return [income?.textContent.trim(), expense?.textContent.trim()];
+  })()`)
+  // 先按 data-group 精确展开支付宝分组，使 30/31 渲染出来
+  assert.ok(await evaluate(`(() => {
+    const tr = [...document.querySelectorAll('tr[data-group]')].find(x => (x.getAttribute('data-group') || '').includes('支付宝'));
+    if (!tr) return false; tr.click(); return true;
+  })()`), '未找到支付宝对方分组')
+  assert.ok(await waitFor('!!document.querySelector("[data-entry-id=\\"30\\"]")'), '支付宝分组未展开，无法验证金额列分列')
+  {
+    const refundCols = await colsOf(30)
+    const expenseCols = await colsOf(31)
+    const has = (v, n) => !!v && (v.includes(n) || v.includes(Number(n).toLocaleString('en-US', { minimumFractionDigits: 2 })))
+    assert.ok(refundCols && has(refundCols[0], '9991.19') && refundCols[1] === '-',
+      `银行退款应显示在收入列: ${JSON.stringify(refundCols)}`)
+    assert.ok(expenseCols && expenseCols[0] === '-' && has(expenseCols[1], '9991.19'),
+      `银行原支出应显示在支出列: ${JSON.stringify(expenseCols)}`)
+    const jdRefundCols = await colsOf(41)
+    assert.ok(jdRefundCols && has(jdRefundCols[0], '7499.00') && jdRefundCols[1] === '-',
+      `京东退款应显示在收入列: ${JSON.stringify(jdRefundCols)}`)
+  }
 
   // 展开分组，银行被去重的那笔应显示「跨平台去重」且有「撤销去重」按钮
   assert.ok(await evaluate(`(() => {
