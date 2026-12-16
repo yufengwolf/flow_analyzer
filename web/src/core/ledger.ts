@@ -1,7 +1,7 @@
 // DB 查询封装 —— 等价 Python core/ledger.py 的核心查询
 // 供 LedgerPage / SeedPage / ReportPage 共用
 
-import { getDB, type FlowDB } from './storage'
+import { getDB } from './storage'
 import { logChange } from './audit'
 import type { LedgerEntry, ImportBatch } from './types'
 
@@ -284,30 +284,6 @@ export async function countEntries(): Promise<number> {
   const db = await getDB()
   const rows = db.exec('SELECT COUNT(*) as c FROM ledger_entries')
   return Number((rows[0] as any)?.c ?? 0)
-}
-
-/** 同步清理零金额流水并写台账；不负责 save，由调用方统一落盘 */
-export function purgeZeroAmountEntries(db: FlowDB): number {
-  const rows = db.exec('SELECT * FROM ledger_entries WHERE ABS(amount) < 0.005') as LedgerEntry[]
-  if (!rows.length) return 0
-  for (const e of rows) {
-    logChange(db, {
-      action: 'delete',
-      entry: e,
-      before: { direction: e.direction, amount: Number(e.amount), category: e.category, subcategory: e.subcategory },
-      reason: '金额为零，默认移除',
-    })
-  }
-  db.run('DELETE FROM ledger_entries WHERE ABS(amount) < 0.005')
-  return rows.length
-}
-
-/** 导入后 / 启动时调用：把退款净额化等过程新产生的 0 元行也清掉 */
-export async function removeZeroAmountEntries(): Promise<number> {
-  const db = await getDB()
-  const removed = purgeZeroAmountEntries(db)
-  if (removed) await db.save()
-  return removed
 }
 
 // ===== 关键词 CRUD =====

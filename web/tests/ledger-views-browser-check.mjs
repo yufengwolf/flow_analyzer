@@ -38,7 +38,7 @@ rows = [
  ('2026-02-08 10:00:00', 200, 'income',   'jd',     '乙公司', '劳务', '收入所得', '家人'),
  ('2026-02-09 10:00:00',  70, 'expense',  'jd',     '丙商店', '数码', '数码', '家人'),
  ('2026-02-10 10:00:00',  30, 'expense',  'alipay', '乙商店', '购物', '日常购物', '本人'),
- ('2026-03-01 10:00:00',   0, 'expense',  'wechat', '零元店', '0 元', '日常购物', '本人'),
+ ('2026-03-01 10:00:00',   0, 'ignore',   'wechat', '零元店', '0 元', '日常购物', '本人'),
 ]
 for i, (t, a, d, src, cp, desc, cat, owner) in enumerate(rows, 1):
  c.execute('INSERT INTO ledger_entries (occurred_at,amount,direction,source,counterparty,description,category,owner,fingerprint,raw_json) VALUES (?,?,?,?,?,?,?,?,?,?)',
@@ -196,12 +196,19 @@ try {
 
   await navigate('/ledger')
   assert.ok(await waitFor('document.querySelectorAll("tbody tr[data-group]").length > 0'), '流水页未加载')
-  assert.ok(!(await evaluate('document.body.innerText')).includes('零元店'), '0 元记录应在启动时被移除')
+  assert.ok((await evaluate('document.body.innerText')).includes('零元店'), '0 元记录应保留用于对账')
+  // 展开零元店分组：备注列应标记「0 元 · 已忽略」
+  assert.ok(await evaluate(`(() => {
+    const tr = [...document.querySelectorAll('tr[data-group]')].find(x => x.textContent.includes('零元店'));
+    if (!tr) return false; tr.click(); return true;
+  })()`), '未找到零元店分组')
+  assert.ok(await waitFor('!!document.querySelector(\'[data-entry-id="9"]\')'), '零元店分组未展开')
+  assert.ok((await evaluate(`document.querySelector('[data-entry-id="9"]')?.textContent || ''`)).includes('0 元'), '0 元行缺少保留标记')
 
   // 年度与自定义时间段筛选
-  const allExpected = { income: 500, expense: 450, count: 8, groups: 6 }
+  const allExpected = { income: 500, expense: 450, count: 9, groups: 7 }
   await setSelect('年度', '2026')
-  await waitTotals({ income: 500, expense: 250, count: 6, groups: 6 }, 'year filter')
+  await waitTotals({ income: 500, expense: 250, count: 7, groups: 7 }, 'year filter')
   await setSelect('年度', '')
   await waitTotals(allExpected, 'clear year')
 
@@ -212,10 +219,10 @@ try {
   await setDateInput(1, '')
   await waitTotals(allExpected, 'clear custom range')
 
-  const expected = { income: 500, expense: 450, count: 8 }
+  const expected = { income: 500, expense: 450, count: 9 }
   const dimHeaders = { counterparty: '对方账户', year: '年', month: '月', category: '分类', owner: '归属人' }
   const cases = [
-    ['counterparty', 6], ['year', 2], ['month', 3], ['category', 4], ['owner', 2],
+    ['counterparty', 7], ['year', 2], ['month', 4], ['category', 4], ['owner', 2],
   ]
   const results = []
   for (const [dim, groups] of cases) {
@@ -254,14 +261,14 @@ try {
         if (!b) return false; b.click(); return true;
       })()`)
       assert.ok(clicked, '未找到全选本页按钮')
-      assert.ok(await waitFor('document.body.innerText.includes("已选 8 条")'), '全选本页未选中全部 8 笔')
+      assert.ok(await waitFor('document.body.innerText.includes("已选 9 条")'), '全选本页未选中全部 9 笔')
       await evaluate(`[...document.querySelectorAll('button')].find(x => x.textContent.includes('全选本页'))?.click()`)
-      assert.ok(await waitFor('!document.body.innerText.includes("已选 8 条")'), '再次点击未取消全选')
+      assert.ok(await waitFor('!document.body.innerText.includes("已选 9 条")'), '再次点击未取消全选')
     }
   }
 
   await setDim('none')
-  assert.ok(await waitFor('document.querySelectorAll("tbody tr[data-entry-id]").length === 8'), '明细分页未显示 8 笔')
+  assert.ok(await waitFor('document.querySelectorAll("tbody tr[data-entry-id]").length === 9'), '明细分页未显示 9 笔（含 0 元行）')
   const detail = await evaluate(`(() => {
     const num = s => Number(String(s || '').replace(/[^0-9.-]/g, '')) || 0;
     const heads = [...document.querySelectorAll('thead th')].map(x => x.textContent.trim());
@@ -278,7 +285,7 @@ try {
   assert.ok(!detail.heads.some(h => h.includes('转账')), '明细表格不应显示转账列')
   assert.ok(detail.heads.includes('归属人'), '明细表格应显示归属人列')
   assert.ok(detail.rows.every(r => r.owner === '本人' || r.owner === '家人'), '明细归属人列应显示账单归属')
-  assert.ok(detail.first.includes('2026-02-10'), `明细默认应按时间倒序，实际首行 ${detail.first}`)
+  assert.ok(detail.first.includes('2026-03-01'), `明细默认应按时间倒序，实际首行 ${detail.first}`)
   const sum = detail.rows.reduce((a, r) => {
     if (r.dir.includes('转账')) return a
     if (r.dir.includes('收入')) a.income += r.income
@@ -291,7 +298,7 @@ try {
 
   await setSelect('排序', 'amount_desc')
   assert.ok(await waitFor(`[...document.querySelectorAll('tbody tr[data-entry-id]')][0]?.textContent.includes('300.00')`), '明细金额排序未生效')
-  results.push('detail:8')
+  results.push('detail:9')
 
   // 从处理记录深链进入后，切换维度仍按当前维度定位并展开
   await navigate('/ledger?entry=4')

@@ -138,7 +138,7 @@ try {
   const expectResultModal = async () => {
     assert.ok(await waitFor('!!document.querySelector(\'[data-testid="import-result"]\')'), '导入完成未弹窗')
     const text = await evaluate('document.querySelector(\'[data-testid="import-result"]\').innerText')
-    for (const marker of ['账单已导入', '新增', '已移除 1 条 0 元记录', '查看报表', '继续导入']) {
+    for (const marker of ['账单已导入', '新增', '查看报表', '继续导入']) {
       assert.ok(text.includes(marker), `结果弹窗缺少「${marker}」: ${text}`)
     }
   }

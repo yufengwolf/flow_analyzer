@@ -7,7 +7,6 @@
 import { getDB } from './storage'
 import { loadSeeds } from './taxonomy'
 import { RESERVED_SECONDARY } from './constants'
-import { purgeZeroAmountEntries } from './ledger'
 
 export async function ensureSeeded(): Promise<void> {
   const db = await getDB()
@@ -135,8 +134,8 @@ export async function ensureSeeded(): Promise<void> {
     setMeta(seedKey, 'seeded')
   }
 
-  // 6. 零金额记录默认移除：新库无需处理，老库启动时幂等清理并写处理记录
-  purgeZeroAmountEntries(db)
+  // 6. 0 元 / 忽略 / 已处理流水一律保留用于和银行对账，只在流水页标记，不做删除。
+  //    此前版本的启动清理已移除，老库里曾经被清掉的行只能靠重新导入恢复。
 
   if (firstRun) setMeta('seeded_at', new Date().toISOString())
 

@@ -7,8 +7,8 @@ import {
   getEntry, type GroupItem, type GroupDim, type AggregateDim, type ListFilter,
 } from '@/core/ledger'
 import { markEntry, markEntries, restoreEntry } from '@/core/audit'
-import { crossDedupeMetaOf, restoreCrossDedup } from '@/core/crossDedupe'
-import { internalTransferMetaOf, restoreInternalTransfer } from '@/core/internalTransfer'
+import { restoreCrossDedup } from '@/core/crossDedupe'
+import { restoreInternalTransfer } from '@/core/internalTransfer'
 import { sourceLabel } from '@/core/parsers/registry'
 import type { LedgerEntry } from '@/core/types'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
@@ -34,35 +34,65 @@ function shortCounterparties(names: string | undefined): string {
   return parts.slice(0, 2).join(' / ') + (parts.length > 2 ? '…' : '')
 }
 
-// 退款对账留下的修改标记：净额化的原支出有 note，退款行有 action
-interface ModifyMark { kind: 'net' | 'refund'; text: string; full: string }
-function getModifyMark(r: LedgerEntry): ModifyMark | null {
-  let meta: any = null
-  try { meta = JSON.parse(r.raw_json || '{}')?.__refund_applied } catch { /* 坏数据忽略 */ }
-  if (!meta || typeof meta !== 'object') return null
+// 所有「不进收支但必须保留用于对账」的行都要有可见原因标记。
+// 优先级：人工 > 内部转账归一 > 跨平台去重 > 退款对账 > 0 元 > 白名单 / 状态忽略 > 转账。
+type MarkKind = 'manual' | 'transfer' | 'dedup' | 'net' | 'refund' | 'zero' | 'whitelist' | 'status' | 'transfer-dir' | 'ignore'
+interface RowMark { kind: MarkKind; text: string; full: string; tone: string }
 
-  if (typeof meta.note === 'string' && meta.note) {
-    const full = meta.note
-    const text = full.replace(/（最近[^）]*）/, '').replace(/【|】/g, '').replace(/累计已退/g, '退')
-    return { kind: 'net', text, full }
-  }
-  if (meta.action) {
-    const labels: Record<string, string> = {
-      net: '已冲减原支出',
-      ignore: '无效原单 · 已忽略',
-      unmatched: '未找到原单 · 独立退款',
-    }
-    const text = labels[meta.action] || '退款已处理'
-    return { kind: 'refund', text, full: text }
-  }
-  return null
+function parseRaw(r: LedgerEntry): Record<string, any> {
+  try {
+    const p = JSON.parse(r.raw_json || '{}')
+    return p && typeof p === 'object' && !Array.isArray(p) ? p : {}
+  } catch { return {} }
 }
 
-function getManualMark(r: LedgerEntry): { direction: string; reason: string } | null {
-  try {
-    const m = JSON.parse(r.raw_json || '{}')?.__manual_mark
-    return m && typeof m === 'object' ? { direction: String(m.direction || ''), reason: String(m.reason || '') } : null
-  } catch { return null }
+function getRowMark(r: LedgerEntry): RowMark | null {
+  const raw = parseRaw(r)
+  const manual = raw.__manual_mark
+  if (manual && typeof manual === 'object') {
+    return { kind: 'manual', text: `手动·${formatDirection(String(manual.direction || ''))}`, full: String(manual.reason || ''), tone: 'text-amber' }
+  }
+  const tf = raw.__internal_transfer
+  if (tf && typeof tf === 'object' && (tf as any).applied) {
+    return { kind: 'transfer', text: `内部转账·${String((tf as any).familyName || '')}`, full: '内部转账归一：与对面白名单账户流水配对，渠道对方名已替换', tone: 'text-blue' }
+  }
+  const dd = raw.__cross_dedup
+  if (dd && typeof dd === 'object' && (dd as any).applied && !(dd as any).restored) {
+    return { kind: 'dedup', text: `跨平台去重·${String((dd as any).platform || '')}`, full: '与平台账单重复，已忽略银行扣款', tone: 'text-blue' }
+  }
+  const refund = raw.__refund_applied
+  if (refund && typeof refund === 'object') {
+    if (typeof refund.note === 'string' && refund.note) {
+      const full = refund.note
+      const text = full.replace(/（最近[^）]*）/, '').replace(/【|】/g, '').replace(/累计已退/g, '退')
+      return { kind: 'net', text, full, tone: 'text-accent2' }
+    }
+    if (refund.action) {
+      const labels: Record<string, string> = {
+        net: '已冲减原支出',
+        ignore: '无效原单 · 已忽略',
+        unmatched: '未找到原单 · 独立退款',
+        standalone: '未找到原单 · 独立退款',
+      }
+      const text = labels[String(refund.action)] || '退款已处理'
+      return { kind: 'refund', text, full: text, tone: 'text-muted' }
+    }
+  }
+  // 金额为零：保留用于对账，不计入收支（全额退款净额化的原单上面已有退款标记，走不到这里）
+  if (Math.abs(Number(r.amount) || 0) < 0.005) {
+    return { kind: 'zero', text: '0 元 · 已忽略', full: '金额为零（含全额退款净额化），保留用于对账，不计入收支', tone: 'text-muted' }
+  }
+  if (r.direction === 'ignore') {
+    const by = String(raw.__classify_ignored_by || '')
+    if (by === 'family') {
+      return { kind: 'whitelist', text: '白名单 · 已忽略', full: '对方命中白名单，按规则忽略；保留用于对账，不计入收支', tone: 'text-amber' }
+    }
+    return { kind: 'status', text: '交易状态 · 已忽略', full: '交易关闭 / 无效订单等，保留用于对账，不计入收支', tone: 'text-muted' }
+  }
+  if (r.direction === 'transfer') {
+    return { kind: 'transfer-dir', text: '转账 · 不计收支', full: '原始账单标记为转账或不计收支，保留用于对账', tone: 'text-blue' }
+  }
+  return null
 }
 
 export default function LedgerPage() {
@@ -271,43 +301,21 @@ export default function LedgerPage() {
   const showOwnerCol = viewDim !== 'owner'
 
   const renderEntryNote = (r: LedgerEntry) => {
-    const manual = getManualMark(r)
-    const refundMark = getModifyMark(r)
-    const dedupMark = crossDedupeMetaOf(r)
-    const transferMark = internalTransferMetaOf(r)
-    if (manual) {
-      return <td className="text-xs truncate max-w-[190px] text-amber" title={t(manual.reason) || ''}>
-        {t('手动')}·{t(formatDirection(manual.direction))}
-      </td>
-    }
-    if (transferMark) {
-      return <td className="text-xs truncate max-w-[190px] text-blue" title={t('内部转账归一：与对面白名单账户流水配对，渠道对方名已替换')}>
-        {t('内部转账')}·{transferMark.familyName}
-      </td>
-    }
-    if (dedupMark && !dedupMark.restored) {
-      return <td className="text-xs truncate max-w-[190px] text-blue" title={t('与平台账单重复，已忽略银行扣款')}>
-        {t('跨平台去重')}·{dedupMark.platform}
-      </td>
-    }
-    if (refundMark) {
-      return <td className={`text-xs truncate max-w-[190px] ${refundMark.kind === 'net' ? 'text-accent2' : 'text-muted'}`} title={refundMark.full}>{refundMark.text}</td>
-    }
-    return <td></td>
+    const mark = getRowMark(r)
+    if (!mark) return <td></td>
+    return <td className={`text-xs truncate max-w-[190px] ${mark.tone}`} title={t(mark.full) || ''}>{t(mark.text)}</td>
   }
 
   const renderEntryActions = (r: LedgerEntry) => {
-    const manual = getManualMark(r)
-    const dedupMark = crossDedupeMetaOf(r)
-    const transferMark = internalTransferMetaOf(r)
+    const mark = getRowMark(r)
     return (
       <td className="text-right">
         <div className="flex justify-end gap-2">
-          {manual ? (
+          {mark?.kind === 'manual' ? (
             <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销标记为处理前方向')} onClick={async () => { await restoreEntry(r.id); setMsg(t('已撤销人工标记')); await reloadKeepingExpanded() }}>
               <Undo2 size={13} />{t('撤销')}
             </button>
-          ) : transferMark ? (
+          ) : mark?.kind === 'transfer' ? (
             <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销内部转账归一，恢复银行原始对方户名与方向')} onClick={async () => {
               if (!confirm(t('确定撤销这笔内部转账归一？对方户名和方向会恢复，可能重新计入收支。'))) return
               await restoreInternalTransfer(r.id)
@@ -316,7 +324,7 @@ export default function LedgerPage() {
             }}>
               <Undo2 size={13} />{t('撤销归一')}
             </button>
-          ) : dedupMark && !dedupMark.restored ? (
+          ) : mark?.kind === 'dedup' ? (
             <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销跨平台去重，恢复银行原始交易')} onClick={async () => { await restoreCrossDedup(r.id); setMsg(t('已撤销去重，恢复原始交易')); await reloadKeepingExpanded() }}>
               <Undo2 size={13} />{t('撤销去重')}
             </button>
