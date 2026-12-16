@@ -5,6 +5,8 @@ import { useApp } from '@/store/app'
 import { getDB } from '@/core/storage'
 import { logChange } from '@/core/audit'
 import { detectAndParse, isBillFile } from '@/core/parsers/detect'
+import { isZeroAmount } from '@/core/parsers/shared/rules'
+import { removeZeroAmountEntries } from '@/core/ledger'
 import { classifyRows } from '@/core/classify'
 import { reconcileRefunds } from '@/core/refunds'
 import { reconcileCrossDedupe } from '@/core/crossDedupe'
@@ -30,6 +32,7 @@ interface FileState {
   rows: ParsedRow[]
   balanceCheck?: BalanceCheck  // 银行账单余额链校验结果
   skippedByFilter?: boolean  // 文件夹里被过滤掉的非账单文件，仅提示不解析
+  zeroFiltered?: number      // 解析后过滤掉的 0 元记录
 }
 
 export default function ImportPage() {
@@ -91,12 +94,13 @@ export default function ImportPage() {
             ? { ...f, status: 'error', message: result.message || '未识别的平台格式' } : f))
           continue
         }
-        // 0 元 / 忽略 / 已处理行全部保留，和银行账单逐笔对得上；只在流水页标记，报表不计收支。
-        const rows = result.rows
+        // 0 元记录没有任何账务意义，导入前直接剔除（包括京东全额退款行）；其余忽略 / 已处理行照常入库，便于对账。
+        const rows = result.rows.filter(r => !isZeroAmount(r.amount))
+        const zeroFiltered = result.rows.length - rows.length
         // 预分类
         await classifyRows({ rows, owner: '' })
         setFiles(curr => curr.map((f, k) => k === idx
-          ? { ...f, status: 'ready', source: result.source, sourceLabel: result.label, rows, balanceCheck: result.balanceCheck } : f))
+          ? { ...f, status: 'ready', source: result.source, sourceLabel: result.label, rows, balanceCheck: result.balanceCheck, zeroFiltered } : f))
       } catch (e: any) {
         setFiles(curr => curr.map((f, k) => k === idx
           ? { ...f, status: 'error', message: String(e?.message ?? e) } : f))
@@ -149,6 +153,7 @@ export default function ImportPage() {
     const db = await getDB()
     let totalInserted = 0
     let totalSkipped = 0
+    const zeroFiltered = ready.reduce((n, f) => n + (f.zeroFiltered || 0), 0)
     const alreadyFps = new Set<string>(db.exec('SELECT fingerprint FROM ledger_entries').map(r => r.fingerprint as string))
 
     for (const f of ready) {
@@ -232,11 +237,21 @@ export default function ImportPage() {
       transferMsg = ' · 内部转账配对失败'
     }
 
+    // 退款全额净额化等过程仍可能产生 0 元行，统一清理，保证库里不留零金额流水
+    let zeroRemoved = 0
+    try {
+      zeroRemoved = await removeZeroAmountEntries()
+    } catch {
+      // 清理失败不回滚已导入的数据，下次启动会再试
+    }
+    const zeroTotal = zeroFiltered + zeroRemoved
+    const zeroMsg = zeroTotal ? ` · ${t('已移除 {n} 条 0 元记录', { n: zeroTotal })}` : ''
+
     // 刷新 owners
     const ownersNow = db.exec("SELECT DISTINCT owner FROM ledger_entries WHERE owner IS NOT NULL AND owner != '' ORDER BY owner")
     setOwners(ownersNow.map(r => r.owner as string))
 
-    setLastResult(`✅ 导入完成：新增 ${totalInserted} 条，重复跳过 ${totalSkipped} 条${refundMsg}${dedupeMsg}${transferMsg}`)
+    setLastResult(`✅ 导入完成：新增 ${totalInserted} 条，重复跳过 ${totalSkipped} 条${zeroMsg}${refundMsg}${dedupeMsg}${transferMsg}`)
     setImportResultOpen(true)
     setFiles([])
     setPreview([])
@@ -358,6 +373,7 @@ export default function ImportPage() {
                     {f.status === 'ready' && <>
                       <span className="text-accent">✓ {f.sourceLabel}</span>
                       <span className="text-muted">· {f.rows.length} 行</span>
+                      {!!f.zeroFiltered && <span className="text-muted">· {t('已过滤 {n} 条 0 元记录', { n: f.zeroFiltered })}</span>}
                       {f.balanceCheck?.checked ? (f.balanceCheck.issues.length > 0
                         ? <span className="text-accent2 flex items-center gap-1"><AlertCircle size={12} /> {t("余额校验 {n} 行异常", { n: f.balanceCheck.issues.length })}</span>
                         : <span className="text-muted">· {t("余额校验通过")}</span>) : null}

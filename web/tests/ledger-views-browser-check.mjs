@@ -30,19 +30,20 @@ CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT);
 INSERT INTO app_meta VALUES ('fingerprint_alg','fingerprint-v2');
 """)
 rows = [
- ('2025-12-05 10:00:00', 120, 'expense',  'alipay', '甲商店', '购物', '日常购物', '本人'),
- ('2025-12-20 10:00:00',  80, 'expense',  'wechat', '乙商店', '购物', '日常购物', '家人'),
- ('2026-01-05 10:00:00', 300, 'income',   'alipay', '甲公司', '工资', '收入所得', '本人'),
- ('2026-01-06 10:00:00', 150, 'expense',  'wechat', '甲商店', '购物', '日常购物', '本人'),
- ('2026-01-07 10:00:00',  50, 'transfer', 'alipay', '自家账户', '转账', '转账', '本人'),
- ('2026-02-08 10:00:00', 200, 'income',   'jd',     '乙公司', '劳务', '收入所得', '家人'),
- ('2026-02-09 10:00:00',  70, 'expense',  'jd',     '丙商店', '数码', '数码', '家人'),
- ('2026-02-10 10:00:00',  30, 'expense',  'alipay', '乙商店', '购物', '日常购物', '本人'),
- ('2026-03-01 10:00:00',   0, 'ignore',   'wechat', '零元店', '0 元', '日常购物', '本人'),
+ ('2025-12-05 10:00:00', 120, 'expense',  'alipay', '甲商店', '购物', '日常购物', '本人', '{}'),
+ ('2025-12-20 10:00:00',  80, 'expense',  'wechat', '乙商店', '购物', '日常购物', '家人', '{}'),
+ ('2026-01-05 10:00:00', 300, 'income',   'alipay', '甲公司', '工资', '收入所得', '本人', '{}'),
+ ('2026-01-06 10:00:00', 150, 'expense',  'wechat', '甲商店', '购物', '日常购物', '本人', '{}'),
+ ('2026-01-07 10:00:00',  50, 'transfer', 'alipay', '自家账户', '转账', '转账', '本人', '{}'),
+ ('2026-02-08 10:00:00', 200, 'income',   'jd',     '乙公司', '劳务', '收入所得', '家人', '{}'),
+ ('2026-02-09 10:00:00',  70, 'expense',  'jd',     '丙商店', '数码', '数码', '家人', '{}'),
+ ('2026-02-10 10:00:00',  30, 'expense',  'alipay', '乙商店', '购物', '日常购物', '本人', '{}'),
+ ('2026-03-01 10:00:00',   0, 'ignore',   'wechat', '零元店', '0 元', '日常购物', '本人', '{}'),
+ ('2026-03-02 10:00:00',  60, 'ignore',   'alipay', '家人转账', '内部往来', 'ignore', '本人', '{"__classify_ignored_by": "family"}'),
 ]
-for i, (t, a, d, src, cp, desc, cat, owner) in enumerate(rows, 1):
+for i, (t, a, d, src, cp, desc, cat, owner, raw) in enumerate(rows, 1):
  c.execute('INSERT INTO ledger_entries (occurred_at,amount,direction,source,counterparty,description,category,owner,fingerprint,raw_json) VALUES (?,?,?,?,?,?,?,?,?,?)',
-   (t, a, d, src, cp, desc, cat, owner, 'fp'+str(i), '{}'))
+   (t, a, d, src, cp, desc, cat, owner, 'fp'+str(i), raw))
 c.commit(); c.close()
 `
 const pyExe = process.env.FA_PYTHON || 'C:/Users/99432/.venv/Scripts/python.exe'
@@ -196,14 +197,14 @@ try {
 
   await navigate('/ledger')
   assert.ok(await waitFor('document.querySelectorAll("tbody tr[data-group]").length > 0'), '流水页未加载')
-  assert.ok((await evaluate('document.body.innerText')).includes('零元店'), '0 元记录应保留用于对账')
-  // 展开零元店分组：备注列应标记「0 元 · 已忽略」
+  assert.ok(!(await evaluate('document.body.innerText')).includes('零元店'), '0 元记录应在启动时被移除')
+  // 非 0 元的 ignore 行保留：备注列应标记「白名单 · 已忽略」
   assert.ok(await evaluate(`(() => {
-    const tr = [...document.querySelectorAll('tr[data-group]')].find(x => x.textContent.includes('零元店'));
+    const tr = [...document.querySelectorAll('tr[data-group]')].find(x => x.textContent.includes('家人转账'));
     if (!tr) return false; tr.click(); return true;
-  })()`), '未找到零元店分组')
-  assert.ok(await waitFor('!!document.querySelector(\'[data-entry-id="9"]\')'), '零元店分组未展开')
-  assert.ok((await evaluate(`document.querySelector('[data-entry-id="9"]')?.textContent || ''`)).includes('0 元'), '0 元行缺少保留标记')
+  })()`), '未找到白名单忽略分组')
+  assert.ok(await waitFor('!!document.querySelector(\'[data-entry-id="10"]\')'), '白名单忽略分组未展开')
+  assert.ok((await evaluate(`document.querySelector('[data-entry-id="10"]')?.textContent || ''`)).includes('白名单'), 'ignore 行缺少保留标记')
 
   // 年度与自定义时间段筛选
   const allExpected = { income: 500, expense: 450, count: 9, groups: 7 }
@@ -222,7 +223,7 @@ try {
   const expected = { income: 500, expense: 450, count: 9 }
   const dimHeaders = { counterparty: '对方账户', year: '年', month: '月', category: '分类', owner: '归属人' }
   const cases = [
-    ['counterparty', 7], ['year', 2], ['month', 4], ['category', 4], ['owner', 2],
+    ['counterparty', 7], ['year', 2], ['month', 4], ['category', 5], ['owner', 2],
   ]
   const results = []
   for (const [dim, groups] of cases) {
@@ -268,7 +269,7 @@ try {
   }
 
   await setDim('none')
-  assert.ok(await waitFor('document.querySelectorAll("tbody tr[data-entry-id]").length === 9'), '明细分页未显示 9 笔（含 0 元行）')
+  assert.ok(await waitFor('document.querySelectorAll("tbody tr[data-entry-id]").length === 9'), '明细分页未显示 9 笔（8 笔原始 + 1 笔 ignore）')
   const detail = await evaluate(`(() => {
     const num = s => Number(String(s || '').replace(/[^0-9.-]/g, '')) || 0;
     const heads = [...document.querySelectorAll('thead th')].map(x => x.textContent.trim());
@@ -285,9 +286,9 @@ try {
   assert.ok(!detail.heads.some(h => h.includes('转账')), '明细表格不应显示转账列')
   assert.ok(detail.heads.includes('归属人'), '明细表格应显示归属人列')
   assert.ok(detail.rows.every(r => r.owner === '本人' || r.owner === '家人'), '明细归属人列应显示账单归属')
-  assert.ok(detail.first.includes('2026-03-01'), `明细默认应按时间倒序，实际首行 ${detail.first}`)
+  assert.ok(detail.first.includes('2026-03-02'), `明细默认应按时间倒序，实际首行 ${detail.first}`)
   const sum = detail.rows.reduce((a, r) => {
-    if (r.dir.includes('转账')) return a
+    if (r.dir.includes('转账') || r.dir.includes('忽略')) return a
     if (r.dir.includes('收入')) a.income += r.income
     else a.expense += r.expense
     return a

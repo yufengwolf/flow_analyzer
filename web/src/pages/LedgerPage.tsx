@@ -78,9 +78,9 @@ function getRowMark(r: LedgerEntry): RowMark | null {
       return { kind: 'refund', text, full: text, tone: 'text-muted' }
     }
   }
-  // 金额为零：保留用于对账，不计入收支（全额退款净额化的原单上面已有退款标记，走不到这里）
+  // 金额为零：兜底标记（正常导入 / 启动时会清理），不计入收支
   if (Math.abs(Number(r.amount) || 0) < 0.005) {
-    return { kind: 'zero', text: '0 元 · 已忽略', full: '金额为零（含全额退款净额化），保留用于对账，不计入收支', tone: 'text-muted' }
+    return { kind: 'zero', text: '0 元 · 已忽略', full: '金额为零（含全额退款净额化），不计入收支', tone: 'text-muted' }
   }
   if (r.direction === 'ignore') {
     const by = String(raw.__classify_ignored_by || '')
