@@ -3,7 +3,7 @@
 // 斜向水印因方向不轴对齐被过滤；每页独立分组避免跨页拼接。
 import type { Adapter, PdfTextItem, ParsedRow } from '../types'
 import { computeFingerprint } from '../shared/fingerprint'
-import { checkBalanceChain, isRefundRow, shouldIgnore } from '../shared/rules'
+import { checkBalanceChain, isBankRefund, isRefundRow, shouldIgnore } from '../shared/rules'
 import { parseFundingFromAccount } from '../../funding'
 
 type RawRow = Record<string, string>
@@ -108,7 +108,7 @@ function toParsedRow(raw: RawRow, meta: PdfMeta): ParsedRow | null {
   const status = raw.summary || ''
   const description = status || (raw.party === '--' ? '' : raw.party || '')
   const counterparty = raw.party === '--' ? '' : raw.party || ''
-  const finalDirection = isRefundRow(status, description, status, amount)
+  const finalDirection = isRefundRow(status, description, status, amount) || isBankRefund(status, amount)
     ? 'refund'
     : shouldIgnore(status, direction, amount) ? 'ignore' : direction
 

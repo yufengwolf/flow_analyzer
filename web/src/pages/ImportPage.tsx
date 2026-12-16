@@ -201,7 +201,18 @@ export default function ImportPage() {
     }
     await db.save()
 
-    // 退款对账：严格只处理「退款成功」且金额 > 0 的行（幂等）
+    // 跨平台重复对账先行：银行扣款若与平台账单同笔，直接去重；被去重的行不再参与退款对账。
+    let dedupeMsg = ''
+    try {
+      const dr = await reconcileCrossDedupe()
+      if (dr.deduped) {
+        dedupeMsg = ` · 跨平台重复 ${dr.deduped} 笔已去重（银行扣款与平台账单同笔，¥${dr.totalAmount.toFixed(2)}）`
+      }
+    } catch (e) {
+      dedupeMsg = ' · 跨平台去重失败（可在处理记录中查看）'
+    }
+
+    // 退款对账：平台「退款成功」+ 银行摘要「退款」；无订单号时按同金额/对方/账户/时间窗配对（幂等）
     let refundMsg = ''
     try {
       const rr = await reconcileRefunds()
@@ -213,17 +224,6 @@ export default function ImportPage() {
       }
     } catch (e) {
       refundMsg = ' · 退款对账失败（流水已导入，可重新导入该账单重试）'
-    }
-
-    // 跨平台重复对账：农行「经支付宝/微信/抖音支付」的扣款，若平台账单已有同金额近时交易则忽略银行重复行
-    let dedupeMsg = ''
-    try {
-      const dr = await reconcileCrossDedupe()
-      if (dr.deduped) {
-        dedupeMsg = ` · 跨平台重复 ${dr.deduped} 笔已去重（银行扣款与平台账单同笔，¥${dr.totalAmount.toFixed(2)}）`
-      }
-    } catch (e) {
-      dedupeMsg = ' · 跨平台去重失败（可在处理记录中查看）'
     }
 
     // 内部转账配对：银行把支付渠道写成对方户名时，用对面白名单账户流水归一

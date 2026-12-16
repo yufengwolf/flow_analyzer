@@ -64,6 +64,13 @@ export function isRefundRow(status: string, _description = '', _rawCategory = ''
   return /退款成功|退款退/.test(status)
 }
 
+/** 银行退款：工行摘要就是「退款」，没有平台那种「退款成功」状态 */
+export function isBankRefund(status: string, amount = 0): boolean {
+  if (amount <= 0) return false
+  const s = String(status || '')
+  return /退款/.test(s) && !/退款失败|退款未成功/.test(s)
+}
+
 export function toCents(value: string): number | null {
   const s = String(value).replace(/[,¥￥\s]/g, '')
   if (!/^[+-]?\d+(?:\.\d+)?$/.test(s)) return null

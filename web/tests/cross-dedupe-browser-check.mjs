@@ -64,6 +64,9 @@ funding_rows = [
  (21,'2026-4-25 18:13:00',19993.0,'ignore','alipay','蚂蚁财富','退款',{'bank':'icbc','bankLabel':'工商银行','tail':'1249'},{'交易状态':'交易成功','交易订单号':'ALI-REFUND'}),
  (22,'2026-04-25 17:30:16',19993.0,'expense','icbc','支付宝（中国）网络技术有限公司','理财',{'bank':'icbc','bankLabel':'工商银行','tail':'1183'},{'交易摘要':'理财','对方户名':'支付宝（中国）网络技术有限公司'}),
  (23,'2026-04-25 18:13:23',19993.0,'income','icbc','支付宝（中国）网络技术有限公司','退款',{'bank':'icbc','bankLabel':'工商银行','tail':'1183'},{'交易摘要':'退款','对方户名':'支付宝（中国）网络技术有限公司'}),
+ # 用户实测：只有银行账单、没有平台对应行时，退款应按同金额/对方/账户/时间窗冲减原支出。
+ (30,'2026-05-12 10:18:39',9991.19,'income','icbc','支付宝（中国）网络技术有限公司','收入所得',None,{'摘要':'退款','__account_scope':'sxy|5555','对方户名':'支付宝（中国）网络技术有限公司'}),
+ (31,'2026-05-12 10:04:03',9991.19,'expense','icbc','支付宝（中国）网络技术有限公司','日常购物',None,{'摘要':'理财','__account_scope':'sxy|5555','对方户名':'支付宝（中国）网络技术有限公司'}),
 ]
 for (i,t,a,d,src,cp,cat,funding,extra) in funding_rows:
  raw={'交易摘要':''}
@@ -203,6 +206,16 @@ print(json.dumps([[i,d,bool(json.loads(j or '{}').get('__cross_dedup',{}).get('a
     [20, 'ignore', false], [21, 'ignore', false],
     [22, 'ignore', true], [23, 'ignore', true],
   ], `卡尾号去重三态不符: ${JSON.stringify(dirs)}`)
+
+  // 银行退款窗口配对：用户样例的两笔 9991.19（无平台对应行）→ 原支出净额化至 0 并清除，退款行标记已处理
+  const refundPy = `import sqlite3,sys,json
+c=sqlite3.connect(sys.argv[1])
+r=c.execute("select id,direction,amount,raw_json from ledger_entries where id in (30,31) order by id").fetchall()
+print(json.dumps([[i,d,a,json.loads(j or '{}').get('__refund_applied',{}).get('matchedBy','')] for i,d,a,j in r]))`
+  const refundRes = spawnSync('C:/Users/99432/.venv/Scripts/python.exe', ['-c', refundPy, dirDb], { encoding: 'utf8' })
+  assert.equal(refundRes.status, 0, refundRes.stderr)
+  const refunds = JSON.parse(refundRes.stdout)
+  assert.deepEqual(refunds, [[30, 'ignore', 9991.19, 'window']], `银行退款窗口配对不符: ${JSON.stringify(refunds)}`)
 
   // 流水页：同对方聚合的平台列应显示全部平台（农业银行 / 支付宝 / 微信）
   await navigate('/ledger')

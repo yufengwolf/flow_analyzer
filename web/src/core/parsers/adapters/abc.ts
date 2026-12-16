@@ -2,7 +2,7 @@
 // 逐页分组：多页行 y 相同，合并会拼出跨页假行导致漏单。
 import type { Adapter, ParseOutcome, ParsedRow, PdfTextItem } from '../types'
 import { computeFingerprint } from '../shared/fingerprint'
-import { checkBalanceChain, isRefundRow, shouldIgnore } from '../shared/rules'
+import { checkBalanceChain, isBankRefund, isRefundRow, shouldIgnore } from '../shared/rules'
 import { parseFundingFromAccount } from '../../funding'
 
 type RawRow = Record<string, string>
@@ -92,7 +92,7 @@ function toParsedRow(raw: RawRow, meta: PdfMeta): ParsedRow | null {
   const status = raw.summary || ''
   const description = (raw.remark || '').replace(/^[A-Z]{2}\d+[A-Za-z0-9]*/, '') || status
   const counterparty = raw.counterparty === '--' ? '' : raw.counterparty || ''
-  const finalDirection = isRefundRow(status, description, status, amount)
+  const finalDirection = isRefundRow(status, description, status, amount) || isBankRefund(status, amount)
     ? 'refund'
     : shouldIgnore(status, direction, amount) ? 'ignore' : direction
 

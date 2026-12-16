@@ -12,7 +12,12 @@
 
 import { getDB, type FlowDB } from './storage'
 import { logChange } from './audit'
+import { isBankSource } from './parsers/registry'
+import { isBankRefund, normalize, toEpoch } from './parsers/shared/rules'
 import type { LedgerEntry } from './types'
+
+/** 银行退款回看窗口：退款可能隔几天到账，30 天内同金额同对方同账户才配对 */
+export const BANK_REFUND_WINDOW_SECONDS = 30 * 24 * 3600
 
 interface RawRefundMeta {
   applied?: boolean            // 已处理，跳过
@@ -23,6 +28,8 @@ interface RawRefundMeta {
   totalRefunded?: number       // 累计已退（同一原单多笔退款）
   note?: string                // 追加在原支出上的备注
   reason?: string              // 忽略/独立的原因
+  refundId?: number            // 被净额化原单对应的退款 id
+  matchedBy?: 'order' | 'merchant' | 'window'
 }
 
 export interface RefundPairResult {
@@ -87,7 +94,7 @@ function isValidExpense(entry: LedgerEntry, raw: Record<string, unknown>): boole
   return dir === '支出' && /^(交易成功|支付成功|代付成功)$/.test(status) && Number(entry.amount) > 0
 }
 
-interface TargetHit { entry: LedgerEntry; how: string }
+interface TargetHit { entry: LedgerEntry; how: 'order' | 'merchant' | 'window' }
 
 /**
  * 找退款实际对应的原订单，只用订单号，不用商品说明猜。
@@ -121,6 +128,44 @@ function findTarget(
   return { valid, invalid }
 }
 
+/**
+ * 银行退款兜底：银行没有订单号，按同金额（分）+ 同对方 + 同账户 + 退款前 30 天内找原支出。
+ * 只在银行退款、且订单号没命中时使用；同金额同对方的具体原单只取最近一笔，避免误伤。
+ */
+function findBankWindowTarget(
+  refund: LedgerEntry,
+  candidates: LedgerEntry[],
+  rawOf: (e: LedgerEntry) => Record<string, unknown>,
+): TargetHit | null {
+  if (!isBankSource(refund.source)) return null
+  const cents = Math.round(Number(refund.amount) * 100)
+  const refundTime = toEpoch(refund.occurred_at)
+  if (!Number.isFinite(refundTime)) return null
+  const refundRaw = rawOf(refund)
+  const cp = normalize(refund.counterparty || String(refundRaw['对方户名'] ?? refundRaw['对手信息'] ?? ''))
+  const scope = String(refundRaw.__account_scope ?? refundRaw['卡号'] ?? refundRaw['账户'] ?? '')
+  let best: TargetHit | null = null
+  let bestDiff = Infinity
+  for (const e of candidates) {
+    if (e.id === refund.id || !isBankSource(e.source)) continue
+    if (e.direction !== 'expense' || !(Number(e.amount) > 0)) continue
+    if (Math.round(Number(e.amount) * 100) !== cents) continue
+    // 已被别的退款净额化（amount 已扣减、meta 带 refundId）的原单不再重复配对
+    const used = rawOf(e).__refund_applied as RawRefundMeta | undefined
+    if (used?.applied && typeof used.refundId === 'number') continue
+    const t = toEpoch(e.occurred_at)
+    const diff = (refundTime - t) / 1000
+    if (!Number.isFinite(diff) || diff < 0 || diff > BANK_REFUND_WINDOW_SECONDS) continue
+    const er = rawOf(e)
+    const ecp = normalize(e.counterparty || String(er['对方户名'] ?? er['对手信息'] ?? ''))
+    if (cp && ecp && cp !== ecp) continue
+    const escope = String(er.__account_scope ?? er['卡号'] ?? er['账户'] ?? '')
+    if (scope && escope && scope !== escope) continue
+    if (diff < bestDiff) { best = { entry: e, how: 'window' }; bestDiff = diff }
+  }
+  return best
+}
+
 /** 生成追加到原支出的备注，说明金额已被退款修改 */
 function buildNote(original: number, refunded: number, after: number, refundTime: string): string {
   const d = (refundTime || '').slice(0, 16).replace('T', ' ')
@@ -147,19 +192,29 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
     return raw
   }
 
-  // 严格：只有「退款成功」状态 + 金额 > 0 才是真实退款
-  const refunds = all.filter(e => {
-    const raw = rawOf(e)
+  // 平台严格认「退款成功」；银行认摘要「退款」（老库方向可能是 income）
+  // 已跨平台去重的行为平台重复流水，不再参与银行退款对账。
+  const isDedupActive = (e: LedgerEntry): boolean => {
+    const d = rawOf(e).__cross_dedup as { applied?: boolean; restored?: boolean } | undefined
+    return !!d?.applied && !d.restored
+  }
+  const refundStatusOf = (e: LedgerEntry, raw: Record<string, unknown>) => {
     const status = String(raw['交易状态'] ?? e.status ?? '')
-    return /退款成功/.test(status) && Number(e.amount) > 0
-  })
+    const summary = String(raw['摘要'] ?? raw['交易摘要'] ?? '')
+    return status || summary
+  }
+  const isRefundLike = (e: LedgerEntry, raw: Record<string, unknown>) => {
+    const amt = Number(e.amount)
+    if (!(amt > 0) || isDedupActive(e)) return false
+    const status = refundStatusOf(e, raw)
+    return /退款成功/.test(status) || (isBankSource(e.source) && isBankRefund(status, amt))
+  }
 
-  // 原单候选：非退款行、金额 > 0（含被 shouldIgnore 判成 ignore 的交易关闭行）
-  const candidates = all.filter(e => {
-    const raw = rawOf(e)
-    const status = String(raw['交易状态'] ?? e.status ?? '')
-    return !/退款成功/.test(status) && Number(e.amount) > 0
-  })
+  const refunds = all.filter(e => isRefundLike(e, rawOf(e)))
+
+  // 原单候选：非退款行、金额 > 0、未被跨平台去重（含被 shouldIgnore 判成 ignore 的交易关闭行）
+  const candidates = all.filter(e =>
+    Number(e.amount) > 0 && !isDedupActive(e) && !isRefundLike(e, rawOf(e)))
 
   const result: RefundPairResult = {
     scanned: refunds.length, paired: 0, ignored: 0, unmatched: 0, alreadyApplied: 0,
@@ -209,7 +264,12 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       continue
     }
 
-    const { valid, invalid } = findTarget(r, candidates, rawOf)
+    let { valid, invalid } = findTarget(r, candidates, rawOf)
+    // 银行流水没有可用订单号：按金额 + 对方 + 账户 + 退款前时间窗兜底
+    if (!valid && !invalid) {
+      const windowHit = findBankWindowTarget(r, candidates, rawOf)
+      if (windowHit) valid = windowHit
+    }
 
     // 原单是有效支出 → 净额化
     if (valid) {
@@ -222,7 +282,7 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       const targetRaw = rawOf(target)
       targetRaw.__refund_applied = {
         applied: true, originalAmount: original, refundAmount: amt,
-        totalRefunded: refunded, refundId: r.id, note,
+        totalRefunded: refunded, refundId: r.id, note, matchedBy: valid.how,
       }
       // refundMeta() 读 entry.raw_json，必须同步内存字段，否则同一原单的后续退款
       // 读不到 originalAmount/totalRefunded，会把净额误当原始金额二次扣减
@@ -232,7 +292,7 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
 
       setRefundMeta(db, r, {
         applied: true, action: 'net', targetId: target.id, originalAmount: original,
-        refundAmount: amt, note,
+        refundAmount: amt, note, matchedBy: valid.how,
       })
       db.run('UPDATE ledger_entries SET direction = ?, category = ?, subcategory = ? WHERE id = ?',
         ['ignore', 'ignore', '', r.id])

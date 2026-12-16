@@ -3,7 +3,8 @@
 // 分类唯一来源：数据库里的关键词 + seeds/keywords.json（平台原分类已并入关键词）
 
 import type { ParsedRow } from './parsers/detect'
-import { shouldIgnore, isRefundRow } from './parsers/shared/rules'
+import { shouldIgnore, isBankRefund, isRefundRow } from './parsers/shared/rules'
+import { isBankSource } from './parsers/registry'
 import { loadSeeds } from './taxonomy'
 import { FALLBACK_PRIMARY, RESERVED_SECONDARY, UNCATEGORIZED } from './constants'
 import { getDB } from './storage'
@@ -277,10 +278,13 @@ function rebuildDirection(entry: LedgerEntry, raw: Record<string, unknown>): Par
   }
 
   const status = String(raw['交易状态'] ?? raw['当前状态'] ?? entry.status ?? '')
+  const summary = String(raw['摘要'] ?? raw['交易摘要'] ?? '')
   const description = String(raw['商品说明'] ?? entry.description ?? '')
   const rawCategory = String(raw['交易分类'] ?? entry.raw_category ?? '')
-  // 退款行（含历史老数据）：直接判为 refund，不被 shouldIgnore 吞掉
-  if (isRefundRow(status, description, rawCategory, Number(entry.amount) || 0)) return 'refund'
+  // 退款行（含历史老数据）：平台「退款成功」或银行摘要「退款」，直接判为 refund，不被 shouldIgnore 吞掉
+  const amt = Number(entry.amount) || 0
+  if (isRefundRow(status, description, rawCategory, amt)
+    || (isBankSource(entry.source) && isBankRefund(summary || status, amt))) return 'refund'
 
   const rawDir = String(raw['收/支'] ?? '')
   let direction: string

@@ -152,6 +152,38 @@ try {
   assert.equal(third.paired, 0, '第三次执行不应重复扣减')
   assert.equal(third.retried, 0, '已配对的退款不再重试')
 
+  // ===== P0-2b：银行退款无订单号，按同金额/对方/账户/时间窗配对 =====
+  const bankExpense = {
+    id: 11, occurred_at: '2026-05-12 10:04:03', amount: 9991.19, direction: 'expense',
+    source: 'icbc', category: '日常购物', subcategory: '未分类', description: '理财',
+    counterparty: '支付宝（中国）网络技术有限公司', order_id: 'SEQ-1',
+    raw_json: JSON.stringify({ '摘要': '理财', '__account_scope': 'sxy|1234' }),
+  }
+  const bankRefund = {
+    id: 12, occurred_at: '2026-05-12 10:18:39', amount: 9991.19, direction: 'income',
+    source: 'icbc', category: '收入所得', subcategory: '未分类', description: '退款',
+    counterparty: '支付宝（中国）网络技术有限公司', order_id: 'SEQ-2',
+    raw_json: JSON.stringify({ '摘要': '退款', '__account_scope': 'sxy|1234' }),
+  }
+  globalThis.__FAKE_ROWS__ = [JSON.parse(JSON.stringify(bankExpense)), JSON.parse(JSON.stringify(bankRefund))]
+  const bankFirst = await reconcileRefunds()
+  assert.equal(bankFirst.paired, 1, '银行退款应按窗口配对原支出')
+  assert.equal(globalThis.__FAKE_ROWS__.find(r => r.id === 11).amount, 0, '银行原支出应净额化为 0')
+  const bankRefundRow = globalThis.__FAKE_ROWS__.find(r => r.id === 12)
+  assert.equal(bankRefundRow.direction, 'ignore', '银行退款行应转忽略')
+  const bankMeta = JSON.parse(bankRefundRow.raw_json).__refund_applied
+  assert.equal(bankMeta.matchedBy, 'window', '应记录窗口配对来源')
+  const bankAgain = await reconcileRefunds()
+  assert.equal(bankAgain.paired, 0, '银行退款不应重复冲减')
+  // 异账户同金额退款不应误伤
+  globalThis.__FAKE_ROWS__ = [
+    JSON.parse(JSON.stringify(bankExpense)),
+    { ...JSON.parse(JSON.stringify(bankRefund)), id: 13, raw_json: JSON.stringify({ '摘要': '退款', '__account_scope': 'sxy|9999' }) },
+  ]
+  const bankOther = await reconcileRefunds()
+  assert.equal(bankOther.paired, 0, '不同银行账户的退款不应配对')
+  assert.equal(bankOther.unmatched, 1, '跨账户退款应保留为独立退款')
+
   // 零金额判定：导入和历史清理共用同一口径，半分以内按 0
   const rulesOut = path.join(tmp, 'rules.cjs')
   await build({
@@ -165,7 +197,7 @@ try {
   assert.equal(isZeroAmount(0.01), false, '真实一分钱不应被过滤')
   assert.equal(isZeroAmount('12.30'), false, '正常金额不应被过滤')
 
-  console.log('P0 regression tests passed: fingerprint v3 + standalone refund retry + zero-amount filter')
+  console.log('P0 regression tests passed: fingerprint v3 + refund retry / bank window pairing + zero-amount filter')
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }
