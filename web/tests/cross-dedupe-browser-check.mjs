@@ -265,15 +265,15 @@ print(json.dumps([[i,d,a,json.loads(j or '{}')] for i,d,a,j in r], ensure_ascii=
   assert.ok(jdRefundRow.includes('京东快照行'), `京东独立退款行未显示忽略原因: ${jdRefundRow}`)
 
   // 全额抵消两笔按资金流向分列：退款进收入列、原支出进支出列（一正一负）
-  // 列顺序：时间 / 描述 / 收入 / 支出 / 分类 / 备注 / 操作
-  // 收入列 class 含 text-accent，支出列含 text-accent2/text-muted；用 class 精确取两列金额
+  // 金额列带 data-col="income"/"expense"，与颜色 class 解耦；同时返回 class 供变灰断言用
   const colsOf = async (id) => evaluate(`(() => {
     const tr = document.querySelector('[data-entry-id="${id}"]');
     if (!tr) return null;
-    const td = [...tr.querySelectorAll('td')];
-    const income = td.find(x => x.className.includes('font-mono') && x.className.includes('text-accent') && !x.className.includes('text-accent2'));
-    const expense = td.find(x => x.className.includes('font-mono') && (x.className.includes('text-accent2') || x.className.includes('text-muted')));
-    return [income?.textContent.trim(), expense?.textContent.trim()];
+    const pick = (col) => {
+      const td = tr.querySelector('td[data-col="' + col + '"]');
+      return td ? { text: td.textContent.trim(), cls: td.className } : null;
+    };
+    return [pick('income'), pick('expense')];
   })()`)
   // 先按 data-group 精确展开支付宝分组，使 30/31 渲染出来
   assert.ok(await evaluate(`(() => {
@@ -282,16 +282,21 @@ print(json.dumps([[i,d,a,json.loads(j or '{}')] for i,d,a,j in r], ensure_ascii=
   })()`), '未找到支付宝对方分组')
   assert.ok(await waitFor('!!document.querySelector("[data-entry-id=\\"30\\"]")'), '支付宝分组未展开，无法验证金额列分列')
   {
+    const has = (v, n) => !!v && (v.text.includes(n) || v.text.includes(Number(n).toLocaleString('en-US', { minimumFractionDigits: 2 })))
     const refundCols = await colsOf(30)
     const expenseCols = await colsOf(31)
-    const has = (v, n) => !!v && (v.includes(n) || v.includes(Number(n).toLocaleString('en-US', { minimumFractionDigits: 2 })))
-    assert.ok(refundCols && has(refundCols[0], '9991.19') && refundCols[1] === '-',
+    assert.ok(refundCols && has(refundCols[0], '9991.19') && refundCols[1].text === '-',
       `银行退款应显示在收入列: ${JSON.stringify(refundCols)}`)
-    assert.ok(expenseCols && expenseCols[0] === '-' && has(expenseCols[1], '9991.19'),
+    assert.ok(expenseCols && expenseCols[0].text === '-' && has(expenseCols[1], '9991.19'),
       `银行原支出应显示在支出列: ${JSON.stringify(expenseCols)}`)
     const jdRefundCols = await colsOf(41)
-    assert.ok(jdRefundCols && has(jdRefundCols[0], '7499.00') && jdRefundCols[1] === '-',
+    assert.ok(jdRefundCols && has(jdRefundCols[0], '7499.00') && jdRefundCols[1].text === '-',
       `京东退款应显示在收入列: ${JSON.stringify(jdRefundCols)}`)
+    // 全额抵消的两笔不计收支，金额应为灰色（text-muted），不带红/绿强调色
+    assert.ok(refundCols[0].cls.includes('text-muted') && !refundCols[0].cls.includes('text-accent'),
+      `已抵消退款金额应变灰: ${refundCols[0].cls}`)
+    assert.ok(expenseCols[1].cls.includes('text-muted') && !expenseCols[1].cls.includes('text-accent'),
+      `已抵消原支出金额应变灰: ${expenseCols[1].cls}`)
   }
 
   // 展开分组，银行被去重的那笔应显示「跨平台去重」且有「撤销去重」按钮

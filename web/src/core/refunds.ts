@@ -206,25 +206,39 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
     return raw
   }
 
-  // 老库兼容：历史版本把已抵消/已忽略的两笔都写成 direction='ignore'，
-  // 丢失了退款「钱进来」的方向。按元数据把方向还原为原始资金流向，
-  // 让流水页金额列能正确分到收入/支出；计入与否仍由 counting 判定，报表不变。
+  // 老库兼容，按 __refund_applied 元数据幂等修正两类历史遗留：
+  //   1) 方向：旧版把已抵消两笔都写成 direction='ignore'，丢失「钱进来」方向，还原为原始资金流向
+  //   2) 分类：旧版全额抵消只改了退款行分类，原支出还是「日常购物/未分类」，补成 ignore
+  // 计入与否仍由 counting 判定，报表口径不变。
   let migrated = 0
   for (const e of all) {
-    if (e.direction !== 'ignore') continue
     const meta = refundMeta(e)
     if (!meta.applied) continue
     const raw = rawOf(e)
-    const status = String(raw['交易状态'] ?? e.status ?? '')
-    const summary = String(raw['摘要'] ?? raw['交易摘要'] ?? '')
-    // 原支出被净额化/抵消：恢复为 expense；退款行：恢复为原始退款方向
-    const restoredDirection: LedgerEntry['direction'] =
-      typeof meta.refundId === 'number' ? 'expense'
-        : /退款成功|退款退/.test(status) || isBankRefund(summary || status, Number(e.amount)) ? 'refund'
-          : 'income'
-    db.run('UPDATE ledger_entries SET direction = ? WHERE id = ?', [restoredDirection, e.id])
-    e.direction = restoredDirection
-    migrated++
+    const isOffsetOriginal = meta.offset === true && typeof meta.refundId === 'number'
+    const isOffsetRefund = meta.offset === true && typeof meta.targetId === 'number'
+    let needSave = false
+
+    if (e.direction === 'ignore') {
+      const status = String(raw['交易状态'] ?? e.status ?? '')
+      const summary = String(raw['摘要'] ?? raw['交易摘要'] ?? '')
+      // 原支出被净额化/抵消：恢复为 expense；退款行：恢复为原始退款方向
+      const restoredDirection: LedgerEntry['direction'] =
+        typeof meta.refundId === 'number' ? 'expense'
+          : /退款成功|退款退/.test(status) || isBankRefund(summary || status, Number(e.amount)) ? 'refund'
+            : 'income'
+      db.run('UPDATE ledger_entries SET direction = ? WHERE id = ?', [restoredDirection, e.id])
+      e.direction = restoredDirection
+      needSave = true
+    }
+    // 全额抵消的两笔分类都应为 ignore
+    if ((isOffsetOriginal || isOffsetRefund) && e.category !== 'ignore') {
+      db.run('UPDATE ledger_entries SET category = ?, subcategory = ? WHERE id = ?', ['ignore', '', e.id])
+      e.category = 'ignore'
+      e.subcategory = ''
+      needSave = true
+    }
+    if (needSave) migrated++
   }
 
   // 平台严格认「退款成功」；银行认摘要「退款」（老库方向可能是 income）
@@ -300,11 +314,16 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       continue
     }
 
-    let { valid, invalid } = findTarget(r, candidates, rawOf)
-    // 银行流水没有可用订单号：按金额 + 对方 + 账户 + 退款前时间窗兜底
-    if (!valid && !invalid) {
-      const windowHit = findBankWindowTarget(r, candidates, rawOf)
-      if (windowHit) valid = windowHit
+    // 银行流水根本没有订单号（导出的是 00000 占位符），绝不能走订单号匹配，
+    // 否则会命中任意一笔同为 00000 的无关交易。银行退款只按
+    // 「同金额 + 同对方 + 同账户 + 退款前 24h 窗口」配对。
+    // 平台退款（支付宝/微信/京东）才有真实订单号，走订单号/商家单号匹配。
+    let valid: TargetHit | null = null
+    let invalid: TargetHit | null = null
+    if (isBankSource(r.source)) {
+      valid = findBankWindowTarget(r, candidates, rawOf)
+    } else {
+      ({ valid, invalid } = findTarget(r, candidates, rawOf))
     }
 
     // 原单是有效支出 → 部分退款净额化；全额退款保留一正一负、靠元数据标记抵消
@@ -328,8 +347,16 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       // refundMeta() 读 entry.raw_json，必须同步内存字段，否则同一原单的后续退款
       // 读不到 originalAmount/totalRefunded，会把净额误当原始金额二次扣减
       target.raw_json = JSON.stringify(targetRaw)
-      db.run('UPDATE ledger_entries SET amount = ?, description = ?, raw_json = ? WHERE id = ?',
-        [targetAmount, targetDescription, JSON.stringify(targetRaw), target.id])
+      // 全额抵消：原支出方向保持 expense（账单事实），但分类改 ignore，
+      // 让流水里一眼看出「这笔已被抵消、不计收支」；部分退款保留原分类。
+      const origCategory = target.category
+      const origSubcategory = target.subcategory
+      const targetCategory = fullyOffset ? 'ignore' : origCategory
+      const targetSubcategory = fullyOffset ? '' : origSubcategory
+      db.run('UPDATE ledger_entries SET amount = ?, description = ?, raw_json = ?, category = ?, subcategory = ? WHERE id = ?',
+        [targetAmount, targetDescription, JSON.stringify(targetRaw), targetCategory, targetSubcategory, target.id])
+      target.category = targetCategory
+      target.subcategory = targetSubcategory
 
       setRefundMeta(db, r, {
         applied: true, action: 'net', targetId: target.id, originalAmount: original,
@@ -337,12 +364,14 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       })
       db.run('UPDATE ledger_entries SET category = ?, subcategory = ? WHERE id = ?',
         ['ignore', '', r.id])
+      r.category = 'ignore'
+      r.subcategory = ''
 
       // 台账：原单与退款行都留痕；全额退款明确记为「正负抵消、两笔均不计收支」
       logChange(db, {
         action: 'refund_net', entry: target,
-        before: { direction: target.direction, amount: original, category: target.category, subcategory: target.subcategory },
-        after: { direction: target.direction, amount: targetAmount, category: target.category, subcategory: target.subcategory },
+        before: { direction: target.direction, amount: original, category: origCategory, subcategory: origSubcategory },
+        after: { direction: target.direction, amount: targetAmount, category: targetCategory, subcategory: targetSubcategory },
         reason: fullyOffset ? '全额退款与原支出正负抵消，两笔均不计收支' : '退款冲减原支出',
         detail: JSON.stringify({ role: 'original', refundId: r.id, note, offset: fullyOffset }),
       })

@@ -186,7 +186,9 @@ try {
   const platformTarget = rowsAfter.find(r => r.id === 2)
   assert.equal(platformTarget.direction, 'expense', '全额退款原单保留资金流向 expense，不改写为 ignore')
   assert.equal(platformTarget.amount, 100, '全额退款原单应保留原始金额与退款行抵消')
+  assert.equal(platformTarget.category, 'ignore', '全额抵消的原支出分类应改为 ignore')
   assert.equal(rowsAfter.find(r => r.id === 1).direction, 'refund', '退款行保留资金流向 refund，不改写为 ignore')
+  assert.equal(rowsAfter.find(r => r.id === 1).category, 'ignore', '已配对退款行分类应为 ignore')
   assert.equal(isCounted(platformTarget), false, '全额抵消的原支出不计入报表')
   assert.equal(isCounted(rowsAfter.find(r => r.id === 1)), false, '已配对的退款行不计入报表')
 
@@ -195,26 +197,37 @@ try {
   assert.equal(third.retried, 0, '已配对的退款不再重试')
 
   // ===== P0-2b：银行退款无订单号，按同金额/对方/账户/时间窗配对 =====
+  // 真实银行流水的 order_id 全是 '00000' 占位符；同库还有无数同为 00000 的无关交易。
+  // 下面加一笔 id=99 的 00000 干扰行，验证银行退款绝不被占位号误导，只按金额/对方/账户/窗口配对。
   const bankExpense = {
     id: 11, occurred_at: '2026-05-12 10:04:03', amount: 9991.19, direction: 'expense',
     source: 'icbc', category: '日常购物', subcategory: '未分类', description: '理财',
-    counterparty: '支付宝（中国）网络技术有限公司', order_id: 'SEQ-1',
-    raw_json: JSON.stringify({ '摘要': '理财', '__account_scope': 'sxy|1234' }),
+    counterparty: '支付宝（中国）网络技术有限公司', order_id: '00000',
+    raw_json: JSON.stringify({ '摘要': '理财', '__account_scope': 'sxy|1234', '交易订单号': '00000' }),
   }
   const bankRefund = {
     id: 12, occurred_at: '2026-05-12 10:18:39', amount: 9991.19, direction: 'income',
     source: 'icbc', category: '收入所得', subcategory: '未分类', description: '退款',
-    counterparty: '支付宝（中国）网络技术有限公司', order_id: 'SEQ-2',
-    raw_json: JSON.stringify({ '摘要': '退款', '__account_scope': 'sxy|1234' }),
+    counterparty: '支付宝（中国）网络技术有限公司', order_id: '00000',
+    raw_json: JSON.stringify({ '摘要': '退款', '__account_scope': 'sxy|1234', '交易订单号': '00000' }),
   }
-  globalThis.__FAKE_ROWS__ = [JSON.parse(JSON.stringify(bankExpense)), JSON.parse(JSON.stringify(bankRefund))]
+  const bankDecoy = {
+    id: 99, occurred_at: '2025-01-01 09:00:00', amount: 4, direction: 'expense',
+    source: 'icbc', category: '日常购物', subcategory: '未分类', description: '无卡支付',
+    counterparty: '某商户', order_id: '00000',
+    raw_json: JSON.stringify({ '摘要': '消费', '__account_scope': 'sxy|1234', '交易订单号': '00000' }),
+  }
+  globalThis.__FAKE_ROWS__ = [bankDecoy, JSON.parse(JSON.stringify(bankExpense)), JSON.parse(JSON.stringify(bankRefund))]
   const bankFirst = await reconcileRefunds()
-  assert.equal(bankFirst.paired, 1, '银行退款应按窗口配对原支出')
+  assert.equal(bankFirst.paired, 1, '银行退款应按窗口配对原支出，而非被 00000 占位号误导')
   const bankTarget = globalThis.__FAKE_ROWS__.find(r => r.id === 11)
   assert.equal(bankTarget.direction, 'expense', '银行全额退款原支出保留 expense 方向')
   assert.equal(bankTarget.amount, 9991.19, '银行全额退款原支出应保留原金额与退款行抵消')
+  assert.equal(bankTarget.category, 'ignore', '银行全额抵消的原支出分类应改为 ignore')
+  assert.equal(globalThis.__FAKE_ROWS__.find(r => r.id === 99).raw_json.includes('__refund_applied'), false, '00000 占位号的无关交易不应被误配')
   const bankRefundRow = globalThis.__FAKE_ROWS__.find(r => r.id === 12)
   assert.equal(bankRefundRow.direction, 'income', '银行退款行保留原始入账方向 income（流水页显示收入列）')
+  assert.equal(bankRefundRow.category, 'ignore', '银行全额抵消的退款行分类应为 ignore')
   assert.equal(isCounted(bankTarget), false, '银行全额抵消原支出不计入报表')
   assert.equal(isCounted(bankRefundRow), false, '银行已配对退款行不计入报表')
   const bankMeta = JSON.parse(bankRefundRow.raw_json).__refund_applied
@@ -298,6 +311,18 @@ try {
   assert.equal(globalThis.__FAKE_ROWS__.find(r => r.id === 31).direction, 'expense', '老库抵消原单应还原为 expense')
   assert.equal(globalThis.__FAKE_ROWS__.find(r => r.id === 32).direction, 'refund', '老库已处理退款行应还原为 refund')
   assert.equal(isCounted(globalThis.__FAKE_ROWS__.find(r => r.id === 31)), false, '还原方向后仍不计入报表')
+
+  // 老库分类迁移：已抵消但分类还是「日常购物」的原单，应补成 ignore
+  globalThis.__FAKE_ROWS__ = [
+    { id: 33, occurred_at: '2026-04-01 10:00:00', amount: 77, direction: 'expense',
+      source: 'icbc', category: '日常购物', subcategory: '未分类', description: '消费',
+      order_id: '00000', raw_json: JSON.stringify({
+        '摘要': '消费', '__account_scope': 'sxy|1234',
+        __refund_applied: { applied: true, refundId: 34, offset: true, matchedBy: 'window' },
+      }) },
+  ]
+  await reconcileRefunds()
+  assert.equal(globalThis.__FAKE_ROWS__.find(r => r.id === 33).category, 'ignore', '老库已抵消原单的分类应补成 ignore')
 
   // 零金额判定：导入和历史清理共用同一口径，半分以内按 0
   const rulesOut = path.join(tmp, 'rules.cjs')

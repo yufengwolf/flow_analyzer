@@ -9,6 +9,7 @@ import {
 import { markEntry, markEntries, restoreEntry } from '@/core/audit'
 import { restoreCrossDedup } from '@/core/crossDedupe'
 import { restoreInternalTransfer } from '@/core/internalTransfer'
+import { isCounted } from '@/core/counting'
 import { sourceLabel } from '@/core/parsers/registry'
 import type { LedgerEntry } from '@/core/types'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
@@ -38,6 +39,17 @@ function shortCounterparties(names: string | undefined): string {
 // 支出、转账、被忽略的原单落支出列。是否计入收支是另一回事，由备注标记表达。
 function isCreditSide(d: LedgerEntry['direction']): boolean {
   return d === 'income' || d === 'refund'
+}
+
+// 不计收支的行（已抵消 / 去重 / 忽略等）金额与方向标记统一用灰色，
+// 避免「标了 ignore 还带红/绿强调色」看起来像仍在计入。是否计入由元数据判定，
+// 与 direction（资金流向）正交。
+function amountClass(r: LedgerEntry, credit: boolean): string {
+  if (!isCounted(r)) return 'text-muted'
+  return credit ? 'text-accent' : 'text-accent2'
+}
+function directionClass(r: LedgerEntry): string {
+  return isCounted(r) ? directionColor(r.direction) : 'text-muted'
 }
 
 // 所有「不进收支但必须保留用于对账」的行都要有可见原因标记。
@@ -556,11 +568,11 @@ export default function LedgerPage() {
                   <td className="text-muted">{formatDateTime(r.occurred_at)}</td>
                   <td className="text-muted truncate max-w-[260px]" title={r.description}>
                     <span className="text-blue mr-1">[{sourceLabel(r.source)}]</span>
-                    <span className={`mr-1 ${directionColor(r.direction)}`}>{t(formatDirection(r.direction))}</span>
+                    <span className={`mr-1 ${directionClass(r)}`}>{t(formatDirection(r.direction))}</span>
                     {r.description || r.raw_category}
                   </td>
-                  <td className="text-right font-mono text-accent">{isCreditSide(r.direction) ? amount : '-'}</td>
-                  <td className={`text-right font-mono ${r.direction === 'expense' ? 'text-accent2' : 'text-muted'}`}>
+                  <td data-col="income" className={`text-right font-mono ${amountClass(r, true)}`}>{isCreditSide(r.direction) ? amount : '-'}</td>
+                  <td data-col="expense" className={`text-right font-mono ${isCreditSide(r.direction) ? 'text-muted' : amountClass(r, false)}`}>
                     {!isCreditSide(r.direction) ? amount : '-'}
                   </td>
                   <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category || '-'}</td>
@@ -650,11 +662,11 @@ export default function LedgerPage() {
                         <td className="text-muted">{formatDateTime(r.occurred_at)}</td>
                         <td className="text-muted truncate max-w-[260px]" title={r.description}>
                           <span className="text-blue mr-1">[{sourceLabel(r.source)}]</span>
-                          <span className={`mr-1 ${directionColor(r.direction)}`}>{t(formatDirection(r.direction))}</span>
+                          <span className={`mr-1 ${directionClass(r)}`}>{t(formatDirection(r.direction))}</span>
                           {r.description || r.raw_category}
                         </td>
-                        <td className="text-right font-mono text-accent">{isCreditSide(r.direction) ? amount : '-'}</td>
-                        <td className={`text-right font-mono ${r.direction === 'expense' ? 'text-accent2' : 'text-muted'}`}>
+                        <td data-col="income" className={`text-right font-mono ${amountClass(r, true)}`}>{isCreditSide(r.direction) ? amount : '-'}</td>
+                        <td data-col="expense" className={`text-right font-mono ${isCreditSide(r.direction) ? 'text-muted' : amountClass(r, false)}`}>
                           {!isCreditSide(r.direction) ? amount : '-'}
                         </td>
                         {showCategoryCol && <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category}</td>}
