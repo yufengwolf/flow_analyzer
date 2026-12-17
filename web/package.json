@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "node tests/p0.test.mjs && node tests/major-class.test.mjs && node tests/settlement.test.mjs && node tests/review.test.mjs && node tests/account-scope.test.mjs && node tests/taxonomy-layers.test.mjs && node tests/internal-transfer.test.mjs && node tests/report-views.test.mjs && node tests/audit.test.mjs",
+    "test": "node tests/p0.test.mjs && node tests/major-class.test.mjs && node tests/settlement.test.mjs && node tests/review.test.mjs && node tests/account-scope.test.mjs && node tests/taxonomy-layers.test.mjs && node tests/seed-fallback.test.mjs && node tests/internal-transfer.test.mjs && node tests/report-views.test.mjs && node tests/audit.test.mjs",
     "check:settlement": "node tests/settlement.test.mjs",
     "check:settlement-browser": "node tests/settlement-browser-check.mjs",
     "check:review": "node tests/review.test.mjs",
@@ -17,6 +17,7 @@
     "check:ledger-views": "node tests/ledger-views-browser-check.mjs",
     "check:mobile-layout": "node tests/mobile-layout-check.mjs",
     "check:whitelist-user-seed": "node tests/whitelist-user-seed-browser-check.mjs",
+    "check:seed-fallback": "node tests/seed-fallback.test.mjs",
     "check:abc-pdf": "node tests/abc-pdf-browser-check.mjs",
     "check:icbc-pdf": "node tests/icbc-pdf-browser-check.mjs",
     "check:cross-dedupe": "node tests/cross-dedupe-browser-check.mjs",

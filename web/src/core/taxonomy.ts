@@ -75,7 +75,12 @@ async function fetchJson(url: string): Promise<unknown | null> {
   const res = await fetch(url)
   if (res.status === 404) return null
   if (!res.ok) throw new Error(`加载 ${url} 失败：HTTP ${res.status}`)
-  return res.json()
+  // 本地私有 *.user.json 未创建时，Vite dev / 多数静态托管会把缺失路径回退到 index.html
+  // （HTTP 200 + text/html），此时 res.json() 会抛 Unexpected token '<'。按「未提供」处理。
+  const text = await res.text()
+  const trimmed = text.trim()
+  if (!trimmed || trimmed.startsWith('<')) return null
+  return JSON.parse(text)
 }
 
 export async function loadSeeds(): Promise<Seeds> {
