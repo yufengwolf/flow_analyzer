@@ -1,5 +1,7 @@
 # Flow Analyzer
 
+> 工程框架事实来源见 [ARCHITECTURE.md](ARCHITECTURE.md)：三层流水线图、**ParsedRow 完整字段 × 5 平台映射表**（含京东/农行与 raw_json 全部键）、归一化规则、direction 混乱分析、P0 分阶段适配方案与影响评估。文档驱动开发：先改该文档，再照文档改代码。
+
 家庭账单分析工具 —— Monorepo 包含两个版本，**共享种子 JSON 单源**。
 
 ```

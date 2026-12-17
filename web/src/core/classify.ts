@@ -158,10 +158,10 @@ function findBestHit(text: string, rules: Rules, weak: boolean): KeywordHit | nu
 function pickTaxonomy(
   text: string,
   rules: Rules,
-): { primary: string; secondary: string } {
+): { primary: string; secondary: string; hit: boolean } {
   const valid = (primary: string, secondary: string) => {
-    if (!primary || !rules.categories.has(primary)) return fallback(rules)
-    return { primary, secondary: secondary || RESERVED_SECONDARY }
+    if (!primary || !rules.categories.has(primary)) return { ...fallback(rules), hit: false }
+    return { primary, secondary: secondary || RESERVED_SECONDARY, hit: true }
   }
 
   const best = findBestHit(text, rules, false) ?? findBestHit(text, rules, true)
@@ -170,7 +170,7 @@ function pickTaxonomy(
     if (idx >= 0) return valid(best.path.slice(0, idx), best.path.slice(idx + 1))
     return valid(best.path, RESERVED_SECONDARY)
   }
-  return fallback(rules)
+  return { ...fallback(rules), hit: false }
 }
 
 /** 未命中兜底：有「其他」一级就归到 其他/未分类，否则退回保留值「未分类」 */
@@ -181,17 +181,71 @@ function fallback(rules: Rules): { primary: string; secondary: string } {
   return { primary: UNCATEGORIZED, secondary: '' }
 }
 
-/** 单条分类 —— 等价 Python classify_row */
+// ===== 大类闸门（ARCHITECTURE.md §5.2 A1）=====
+// 只新增派生函数，不改 direction 枚举、不改入库流程、不改 isCounted()。
+// 资金流向 refund 是支出冲减，与 analytics/counting 的支出侧保持一致，归 EXPENSE。
+export type Flow = 'income' | 'expense' | 'neutral'
+export type MajorClass = 'INCOME' | 'EXPENSE' | 'IGNORE'
+
+type FlowInput = Pick<ParsedRow, 'direction' | 'amount' | 'raw_json'>
+
+/** 资金流向三大类：收入 / 支出（含退款冲减）/ 不计收支 */
+export function flowOf(row: FlowInput): Flow {
+  const direction = row.direction
+  if (direction === 'income') return 'income'
+  if (direction === 'expense' || direction === 'refund') return 'expense'
+
+  const raw = (row.raw_json || {}) as Record<string, unknown>
+  // 平台账单自带的「已全额退款」永远是不计收支，不能被对账元数据翻转
+  const snapshot = raw.__refund_snapshot as { kind?: string } | undefined
+  if (snapshot?.kind === 'full') return 'neutral'
+  // 支付宝交易关闭 + 同单退款已凑齐：老库 direction 可能仍是 ignore，按元数据还原
+  const settled = raw.__refund_applied as {
+    applied?: boolean; offset?: boolean; closedOrder?: boolean
+    refundId?: number; targetId?: number
+  } | undefined
+  if (settled?.applied && settled.offset && settled.closedOrder) {
+    if (typeof settled.refundId === 'number') return 'expense'
+    if (typeof settled.targetId === 'number') return (Number(row.amount) || 0) > 0 ? 'income' : 'expense'
+  }
+  if (direction === 'ignore' || direction === 'transfer') return 'neutral'
+  // 历史脏 direction（如 unknown / 空）按金额符号兜底
+  return (Number(row.amount) || 0) > 0 ? 'income' : 'expense'
+}
+
+/** 分类层唯一入口：大类定死后才允许选词 */
+export function majorClassOf(row: FlowInput): MajorClass {
+  const flow = flowOf(row)
+  return flow === 'income' ? 'INCOME' : flow === 'expense' ? 'EXPENSE' : 'IGNORE'
+}
+
+/** 一级分类是否属于该大类。当前收入侧只有「收入所得」，自定义收入类留到 A2 细化。 */
+function matchesMajor(primary: string, major: MajorClass): boolean {
+  if (major === 'INCOME') return primary === '收入所得'
+  if (major === 'EXPENSE') return primary !== '收入所得'
+  return false
+}
+
+/** 按大类兜底：收入落收入所得，支出保持日常购物 */
+function fallbackForMajor(rules: Rules, major: MajorClass): { primary: string; secondary: string } {
+  if (major === 'INCOME' && rules.categories.has('收入所得')) {
+    return { primary: '收入所得', secondary: RESERVED_SECONDARY }
+  }
+  return fallback(rules)
+}
+
+/** 单条分类 —— 大类闸门 → 大类内选词（ARCHITECTURE.md §5.2 A1） */
 export function classifyRow(row: ParsedRow, rules: Rules): ParsedRow {
-  // 1. 方向已是 ignore（交易关闭 / 无效订单等）
-  if (row.direction === 'ignore') {
+  // 1. 大类闸门：不计收支行不参与分类。direction 写入路径保持原样（B 阶段才收敛）。
+  const major = majorClassOf(row)
+  if (major === 'IGNORE') {
     row.category = 'ignore'
     row.subcategory = ''
     row.raw_json.__classify_ignored_by = 'status'
     return row
   }
 
-  // 2. 白名单 → ignore（内部往来不计收支，导入时就留原因）
+  // 2. 白名单 → ignore（内部往来不计收支，导入时留原因；写入路径不变）
   if (row.counterparty && rules.whitelist.has(row.counterparty)) {
     row.direction = 'ignore'
     row.category = 'ignore'
@@ -201,14 +255,15 @@ export function classifyRow(row: ParsedRow, rules: Rules): ParsedRow {
     return row
   }
 
-  // 3. 关键词扫描（文本含平台原分类，平台词已并入关键词表）
+  // 3. 关键词扫描（A1 仍扫全词库；A2 才按大类限定候选词）
   const text = `${row.counterparty}_${row.description}_${row.raw_category}`
-  let { primary, secondary } = pickTaxonomy(text, rules)
+  const pick = pickTaxonomy(text, rules)
+  let { primary, secondary } = pick
 
-  // 退款是支出的冲减，绝不是收入：避免「买入退款」被命中收入类后，
-  // 报表按负数计入支出报表时在该分类下产生大额负数（如 -26172）。
-  if (row.direction === 'refund' && primary === '收入所得') {
-    ;({ primary, secondary } = fallback(rules))
+  // 4. 大类闸门兜底：未命中，或命中词跨大类（收入掉进支出类 / 退款掉进收入所得），
+  //    一律回到本大类兜底。退款是支出冲减，绝不是收入（否则支出报表出现大额负数）。
+  if (!pick.hit || !matchesMajor(primary, major)) {
+    ;({ primary, secondary } = fallbackForMajor(rules, major))
   }
 
   row.category = primary

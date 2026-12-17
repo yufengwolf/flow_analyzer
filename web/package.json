@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "node tests/p0.test.mjs && node tests/account-scope.test.mjs && node tests/taxonomy-layers.test.mjs && node tests/internal-transfer.test.mjs && node tests/report-views.test.mjs && node tests/audit.test.mjs",
+    "test": "node tests/p0.test.mjs && node tests/major-class.test.mjs && node tests/account-scope.test.mjs && node tests/taxonomy-layers.test.mjs && node tests/internal-transfer.test.mjs && node tests/report-views.test.mjs && node tests/audit.test.mjs",
+    "check:major-class": "node tests/major-class.test.mjs",
+    "check:real-major-class": "node tests/real-major-class.mjs",
     "check:import-owner-prompt": "node tests/import-owner-prompt-browser-check.mjs",
     "check:ledger-views": "node tests/ledger-views-browser-check.mjs",
     "check:mobile-layout": "node tests/mobile-layout-check.mjs",
