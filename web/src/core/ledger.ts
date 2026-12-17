@@ -7,7 +7,7 @@ import type { LedgerEntry, ImportBatch } from './types'
 
 export interface ListFilter {
   owner?: string
-  direction?: string         // expense / income / transfer / ignore
+  direction?: string         // expense / income / neutral
   category?: string          // 一级
   source?: string            // 平台
   keyword?: string           // 模糊匹配对方/说明
@@ -15,6 +15,16 @@ export interface ListFilter {
   end?: string               // 日期 <=
   minAmount?: number         // 金额 >=（按绝对值大小，与方向无关）
   maxAmount?: number         // 金额 <=
+  review?: 'pending' | 'resolved'  // 存疑状态（读 raw_json.__review）
+}
+
+// 存疑筛选：__review 存在 raw_json，用 state 精确匹配状态。
+// 兼容 JSON.stringify（无空格）与带空格的历史序列化（"state": "pending"）。
+function reviewClause(f?: ListFilter): string {
+  if (!f?.review) return ''
+  const s = f.review
+  return ` AND instr(raw_json, '"__review"') > 0`
+    + ` AND (instr(raw_json, '"state":"${s}"') > 0 OR instr(raw_json, '"state": "${s}"') > 0)`
 }
 
 // 分组维度。'none' 表示不聚合（明细视图），由 listEntriesPage 处理。
@@ -43,7 +53,6 @@ export interface GroupItem {
   sources: string          // 该组涉及的全部平台（去重后逗号拼接）
   income: number
   expense: number
-  transfer: number
   category: string
   raw_category: string
   owner: string
@@ -62,6 +71,7 @@ function applyFilter(sql: string, params: any[], f?: ListFilter): string {
   if (Number.isFinite(f.minAmount)) { sql += ' AND amount >= ?'; params.push(f.minAmount) }
   if (Number.isFinite(f.maxAmount)) { sql += ' AND amount <= ?'; params.push(f.maxAmount) }
   if (f.keyword) { sql += ' AND (counterparty LIKE ? OR description LIKE ?)'; params.push(`%${f.keyword}%`, `%${f.keyword}%`) }
+  sql += reviewClause(f)
   return sql
 }
 
@@ -79,6 +89,7 @@ function buildWhere(f?: ListFilter): { sql: string; params: any[] } {
   if (Number.isFinite(f.minAmount)) { sql += ' AND amount >= ?'; params.push(f.minAmount) }
   if (Number.isFinite(f.maxAmount)) { sql += ' AND amount <= ?'; params.push(f.maxAmount) }
   if (f.keyword) { sql += ' AND (counterparty LIKE ? OR description LIKE ?)'; params.push(`%${f.keyword}%`, `%${f.keyword}%`) }
+  sql += reviewClause(f)
   return { sql, params }
 }
 
@@ -111,7 +122,7 @@ export async function listGroups(
   )
   const total = Number((countRows[0] as any)?.c ?? 0)
 
-  const orderExpr = sortBy === 'amount' ? '(income + expense + transfer)' : 'last_time'
+  const orderExpr = sortBy === 'amount' ? '(income + expense)' : 'last_time'
   const orderDir = dir === 'desc' ? 'DESC' : 'ASC'
   const offset = (page - 1) * pageSize
 
@@ -127,7 +138,6 @@ export async function listGroups(
             GROUP_CONCAT(DISTINCT source) as sources,
             SUM(CASE WHEN direction = 'income'   THEN amount ELSE 0 END) as income,
             SUM(CASE WHEN direction = 'expense'  THEN amount ELSE 0 END) as expense,
-            SUM(CASE WHEN direction = 'transfer' THEN amount ELSE 0 END) as transfer,
             MAX(category) as category,
             MAX(raw_category) as raw_category,
             MAX(owner) as owner,

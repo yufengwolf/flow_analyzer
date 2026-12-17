@@ -11,6 +11,8 @@
 3. 分类前必须先过**大类闸门**：收入行只扫收入词，支出行只扫支出词，不计收支行不参与分类。
 4. 对账动作**不改写资金方向**；只改分类、金额、对方名和元数据。人工标记方向具有最高优先级。
 5. `direction` 收敛不做老库兼容层；历史值回退到三值由 `rebuildDirection()` 统一处理，回滚靠 git。
+6. 处理分**两阶段**：阶段一单账单内部（并行、只看本文件），阶段二全库聚合（跨平台去重 / 退款 / 内部转账 / 存疑）。ignore 分前后，唯一标准是"判断所需信息是否在本账单内"。
+7. **银行卡是补充通道**：业务语义由平台承载；平台账单无法覆盖小平台与工资入账，所以"无平台对应"不判错，而是记存疑标记供后续聚合参考。存疑是正交轴，**默认不影响计入**。
 
 ---
 
@@ -18,26 +20,32 @@
 
 ```mermaid
 flowchart TD
-    A["账单文件<br/>xlsx / csv / pdf"] --> B["detectAndParse<br/>registry 逐适配器试探"]
-    B --> C["ParsedRow<br/>三值方向 + raw_json 角色标记"]
-    C --> D["classifyRows<br/>大类闸门 → 大类内选词"]
+    subgraph S1["阶段一 · 单账单内部（并行，只看本文件）"]
+        A["账单文件<br/>xlsx / csv / pdf"] --> B["detectAndParse<br/>registry 逐适配器试探"]
+        B --> C["ParsedRow<br/>三值方向 + raw_json 角色标记"]
+        C --> D["classifyRows<br/>大类闸门 → 大类内选词"]
+    end
     D --> E["写入 IndexedDB / sql.js"]
-    E --> F["reconcileCrossDedupe<br/>银行重复 → __cross_dedup"]
-    F --> G["reconcileRefunds<br/>退款配对 → __refund_applied"]
-    G --> H["removeZeroAmountEntries<br/>清理零金额"]
-    E --> I["reconcileInternalTransfers<br/>家人往来 → __internal_transfer"]
+    subgraph S2["阶段二 · 全库聚合（串行，全库扫描）"]
+        E --> I["reconcileInternalTransfers<br/>家人往来 → __internal_transfer"]
+        I --> F["reconcileCrossDedupe<br/>银行重复 → __cross_dedup"]
+        F --> G["reconcileRefunds<br/>退款配对 → __refund_applied"]
+        G --> V["reconcileReview<br/>未匹配 → __review 存疑"]
+        V --> H["removeZeroAmountEntries<br/>清理零金额"]
+    end
     H --> J["报表 / 图表 / 洞察 / 流水"]
-    I --> J
 
     classDef core fill:#1e3a5f,stroke:#60a5fa,color:#ffffff
-    class C,D,F,G core
+    class C,D,F,G,V core
 ```
 
 **读取顺序是硬约束**：
 
-- 导入时：`detect → parse → classify → 入库 → 内部转账归一`（`web/src/pages/ImportPage.tsx`）。
-- 启动时：`去重 → 退款 → 清零金额`（`web/src/hooks/useBootstrap.ts`）。
+- 阶段一（导入，`web/src/pages/ImportPage.tsx`）：`detect → parse → classify → 入库`，逐账单独立。
+- 阶段二（导入尾 + 启动，`ImportPage.tsx` / `useBootstrap.ts`）：`内部转账 → 去重 → 退款 → 存疑 → 清零金额`，全库扫描、幂等。
+- 阶段一早于阶段二不冲突：分类闸门读解析时已定的三值方向与 `__refund_role`，聚合不改方向。
 - 报表、图表、洞察、流水展示统一通过 `counting.ts` 读取，不各自解释 `direction`。
+- `reconcileReview`（存疑标记）已落地（`web/src/core/review.ts`），阶段二末尾全库扫描、幂等，设计见 §4.2。
 
 ---
 
@@ -139,7 +147,37 @@ flowchart TD
 | 指纹 | `computeFingerprint()` | `v3\|source\|scope\|orderId\|…`；`__` 内部字段不进哈希；`row` 模式整行哈希 |
 | 余额链 | `checkBalanceChain()` | 农行 `desc`、工行 `asc`；只报告不改数据 |
 
-### 1.5 导入与启动时序
+### 1.5 两阶段处理：单账单内部 → 全库聚合
+
+处理模型分两阶段，这是理解"为什么有些判断在入库前、有些在入库后"的钥匙。
+
+```mermaid
+flowchart LR
+    subgraph P1["阶段一 · 单账单内部（并行，互不可见）"]
+        F1["微信账单<br/>解析 → 大类 → 分类 → 指纹去重"]
+        F2["支付宝账单"]
+        F3["京东 / 银行账单"]
+    end
+    F1 --> DB
+    F2 --> DB
+    F3 --> DB
+    DB[("ledger_entries<br/>全部行先入库")]
+    DB --> P2
+    subgraph P2["阶段二 · 全库聚合（串行，全库扫描）"]
+        R1["跨平台去重"]
+        R2["退款对账"]
+        R3["内部转账"]
+        R4["存疑标记"]
+    end
+```
+
+**阶段一（只看本账单，判断"内在属性"）**：识别平台 → 解析归一化 → 大类闸门 → 大类内选词 → 单文件指纹去重。此阶段就能定的 ignore：0 元行、交易状态关闭/已全额退款、白名单家人、原始不计收支或转账。这些结论与别的账单导没导入无关。
+
+**阶段二（全库扫描，判断"关联属性"）**：跨平台去重、退款配对、内部转账归一、存疑标记。单独看银行这一笔支出，无法知道它是不是微信那笔的重复——所以必须等所有行入库、彼此可见后才能配对。
+
+**隔离标准（硬约束）**：一条判断放在哪个阶段，只取决于它需要的信息在不在本账单内，而不取决于实现方便。阶段一不访问别人的行；阶段二才读全库。
+
+**入库先后不影响结果**：阶段二的对账全部是"全库扫描 + 幂等"（靠 `__cross_dedup` / `__refund_applied` 元数据跳过已处理行），配对双向（平台行写 `__funding_source`，银行行按卡尾号+金额+时间找，谁先到都能配上）。每次导入与启动都会重扫，所以"银行卡先入库还是微信先入库"不改变结论——这正是这类判断必须放阶段二的原因。
 
 ```mermaid
 sequenceDiagram
@@ -149,18 +187,21 @@ sequenceDiagram
     participant DB as IndexedDB
     participant B as useBootstrap
 
+    Note over UI,C: 阶段一 · 逐账单独立处理
     UI->>D: detectAndParse(file)
     D-->>UI: ParsedRow[]（三值方向 + 退款/无效元数据）
-    UI->>C: classifyRows(rows) ① 大类闸门先跑
+    UI->>C: classifyRows(rows) 大类闸门先跑
     C-->>UI: category/subcategory 已填
     UI->>DB: 入库
-    UI->>DB: reconcileInternalTransfers() ② 家人往来归一
-    B->>DB: reconcileCrossDedupe() ③ 银行重复去重
-    B->>DB: reconcileRefunds() ④ 退款配对
-    B->>DB: removeZeroAmountEntries() ⑤ 清零金额
+    Note over DB,B: 阶段二 · 全库聚合
+    UI->>DB: reconcileInternalTransfers() 家人往来归一
+    B->>DB: reconcileCrossDedupe() 银行重复去重
+    B->>DB: reconcileRefunds() 退款配对
+    B->>DB: reconcileReview() 存疑标记
+    B->>DB: removeZeroAmountEntries() 清零金额
 ```
 
-① 早于 ②③④ 已不再是问题：分类层的闸门读的是解析时就确定好的三值方向与 `__refund_role`，对账不会再改方向。
+① 阶段一早于阶段二不再是问题：分类闸门读的是解析时就定好的三值方向与 `__refund_role`，聚合不会再改方向。
 
 ---
 
@@ -321,6 +362,55 @@ flowchart TD
 - 强锚点是卡尾号 `__funding_source.tail`；仅强锚点下允许 ≤5 元且 ≤5% 的红包/优惠差额。
 - 银行一笔 = 平台多笔支出之和时，用 5 分钟紧窗、2–8 条明细、原始金额精确相加，记 `matchedBy='merged'`。
 
+### 4.1 银行卡的定位：补充通道，不是权威来源
+
+平台适配器只能覆盖微信 / 支付宝 / 京东 / 抖音等大平台；小平台、线下、工资入账无法逐一接入（工作量不现实）。因此定下语义分工：
+
+- **平台行是权威**：业务语义（真实对手、订单号、分类、是否支付成功）由平台账单承载。
+- **银行行是补充与校验**：它只证明"钱确实进出过账户"，不自带完整业务语义。
+- 银行支出配上平台 → 去重，保留信息更全的平台行；配不上 → 见 §4.2 存疑，**不直接判错、不直接忽略**。
+- 银行收入（如工资）常常本就没有平台对应，这是正常业务，不是错误——同样走存疑/人工确认，而非静默丢弃。
+
+### 4.2 存疑模型：`__review`
+
+存疑是继"资金流向 / 是否计入 / 分类"之后的**第四条正交轴**，只加标记、不改变另外三条。
+
+| 维度 | 取值 / 结构 |
+|---|---|
+| 载体 | `raw_json.__review = { state, reason, matchedBy?, detail?, at }` |
+| `state` | `pending`（待核实）/ `resolved`（已人工确认，含 `by`/`note`）；去重或配对成功时自动消除 |
+| `reason` | `bank-unmatched`（银行行未找到平台对应）/ `refund-unmatched`（退款未找到原单）/ `bank-income`（银行收入无平台承载，如工资） |
+| 计入影响 | **无**。`isCounted()` 不读 `__review`——存疑行照常计入，避免漏记工资与小平台消费 |
+| 可见性 | 流水页显示"存疑"标记 + 筛选入口；处理记录留痕，可人工标记 resolved |
+
+触发与消解：
+
+```mermaid
+flowchart TD
+    A["阶段二扫描到银行行 / 独立退款"] --> B{"找到平台对应或原单？"}
+    B -->|"命中"| C["去重或配对<br/>不写存疑"]
+    B -->|"银行支出未命中"| D["__review<br/>reason=bank-unmatched"]
+    B -->|"银行收入未命中"| E["__review<br/>reason=bank-income"]
+    B -->|"退款未命中"| F["__review<br/>reason=refund-unmatched"]
+    D --> G["后续导入平台账单<br/>触发全库重扫"]
+    E --> G
+    F --> G
+    G -->|"重新命中→消除"| C
+    G -->|"仍未命中"| H["人工核实<br/>标记 resolved"]
+```
+
+**为什么默认不影响计入**：存疑的代价应该只是"多一次人工核实"，而不是"漏记一笔真实收支"。工资走银行卡、线下消费走银行卡，都没有平台对应，若一律忽略会造成系统性少计。所以存疑只标记、不排除，把判断权留给人。
+
+落地实现（`web/src/core/review.ts`）：
+
+| 环节 | 实现 |
+|---|---|
+| 扫描 `reconcileReview()` | 阶段二末尾（导入尾 `ImportPage.tsx` + 启动 `useBootstrap.ts`）全库扫描；判定顺序：已去重 / 内部转账 / 无效 / 原始不计收支 / 全额快照 / 已配对退款 → 不存疑；独立退款优先于"已忽略行"判断（`category='ignore'` 的独立退款仍须标记） |
+| 幂等与消解 | pending 且 reason 一致 → 保留原 `at`；不再存疑（被去重 / 配对成功）→ 自动删除 `__review`；resolved → 永久保留不被扫描改写 |
+| 人工确认 `resolveReview()` | `confirmed`（属实）/ `dismissed`（误报），只作用于 pending；写 `state/decision/note/by/at` + `change_log` 一条 `review_resolved`（该动作不改方向/金额/分类，靠 `ALWAYS_LOG_ACTIONS` 绕过"无字段变化"过滤） |
+| 展示 | 流水页 `getRowMark` 出 `存疑·待核实` / `存疑·已核实`，操作列给确认/误报按钮；方向筛选旁加"存疑"下拉（`ListFilter.review` → SQL 读 `raw_json` 的 state，兼容有无空格的序列化） |
+| 计入 | `counting.ts` 的 `isCounted()` 不读 `__review`，存疑行金额照常按方向计入 |
+
 ---
 
 ## 5. 展示与处理记录
@@ -378,3 +468,14 @@ flowchart TD
 | 展示 | 处理记录 | `web/src/pages/AuditPage.tsx` |
 | 展示 | 导入预分类 | `web/src/pages/ImportPage.tsx` |
 | 启动 | 播种与对账编排 | `web/src/hooks/useBootstrap.ts` |
+| 存疑扫描 | 阶段二存疑标记 | `web/src/core/review.ts`（`reconcileReview` / `resolveReview` / `reviewOf`） |
+
+### 7.1 迭代状态
+
+| 项 | 设计位置 | 状态 |
+|---|---|---|
+| 存疑标记 `reconcileReview()` + `__review` | §4.2 | **已落地**：阶段二末尾全库扫描，三类 reason、幂等、自动消解；`counting.ts` 不读该字段；流水页加标记与筛选 |
+| 存疑消解与人工确认 `resolveReview()` | §4.2 | **已落地**：`confirmed`/`dismissed` 只作用 pending，写 `state/decision/note` + `change_log` 一条 `review_resolved` |
+| 三条铁律的字段归位 | 对话定案 | 后续迭代：派生结论仍混在 `raw_json.__*` 与实体列之间，按"原始区只读 / 派生结论单一落点 / 覆盖项独立"逐步收口，保持幂等 |
+
+> 存疑模型已实现并通过单元测试（`review.test.mjs`）、真实 Chrome 链路（`review-browser-check.mjs`）与 8 份真实账单端到端回归。

@@ -5,6 +5,7 @@ import { getDB } from '@/core/storage'
 import { ensureSeeded } from '@/core/seed'
 import { reconcileCrossDedupe } from '@/core/crossDedupe'
 import { reconcileRefunds } from '@/core/refunds'
+import { reconcileReview } from '@/core/review'
 import { removeZeroAmountEntries } from '@/core/ledger'
 import { useApp } from '@/store/app'
 
@@ -22,8 +23,10 @@ export function useBootstrap() {
         try { await reconcileCrossDedupe() } catch { /* 去重失败不阻断应用启动 */ }
         try {
           await reconcileRefunds()
+          // 存疑标记（银行卡补充通道 / 独立退款）：只加标记，不改方向、不影响计入
+          await reconcileReview()
           await removeZeroAmountEntries()
-        } catch { /* 退款对账失败不阻断应用启动 */ }
+        } catch { /* 退款对账 / 存疑扫描失败不阻断应用启动 */ }
         // 收集已有 owners
         const rows = db.exec(
           "SELECT DISTINCT owner FROM ledger_entries WHERE owner IS NOT NULL AND owner != '' ORDER BY owner",

@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, useCallback, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
-import { ChevronDown, ChevronRight, Filter, Trash2, RefreshCw, Ban, Undo2, ArrowLeftRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, Filter, Trash2, RefreshCw, Ban, Undo2, ArrowLeftRight, CircleCheck, CircleX } from 'lucide-react'
 import { useApp } from '@/store/app'
 import {
   listGroups, listEntriesByDim, listEntriesPage, listOwners, listCategories, listSources, listYears, deleteEntries,
@@ -9,6 +9,7 @@ import {
 import { markEntry, markEntries, restoreEntry } from '@/core/audit'
 import { restoreCrossDedup } from '@/core/crossDedupe'
 import { restoreInternalTransfer } from '@/core/internalTransfer'
+import { reviewOf, resolveReview } from '@/core/review'
 import { isCounted } from '@/core/counting'
 import { sourceLabel } from '@/core/parsers/registry'
 import type { LedgerEntry } from '@/core/types'
@@ -54,7 +55,7 @@ function directionClass(r: LedgerEntry): string {
 
 // 所有「不进收支但必须保留用于对账」的行都要有可见原因标记。
 // 优先级：人工 > 内部转账归一 > 跨平台去重 > 退款对账 > 0 元 > 白名单 / 状态忽略 > 转账。
-type MarkKind = 'manual' | 'transfer' | 'dedup' | 'net' | 'refund' | 'zero' | 'whitelist' | 'status' | 'transfer-dir' | 'ignore'
+type MarkKind = 'manual' | 'transfer' | 'dedup' | 'net' | 'refund' | 'zero' | 'whitelist' | 'status' | 'transfer-dir' | 'ignore' | 'review'
 interface RowMark { kind: MarkKind; text: string; full: string; tone: string }
 
 function parseRaw(r: LedgerEntry): Record<string, any> {
@@ -69,6 +70,19 @@ function getRowMark(r: LedgerEntry): RowMark | null {
   const manual = raw.__manual_mark
   if (manual && typeof manual === 'object') {
     return { kind: 'manual', text: `手动·${formatDirection(String(manual.direction || ''))}`, full: String(manual.reason || ''), tone: 'text-amber' }
+  }
+  const review = reviewOf(r)
+  if (review && typeof review === 'object') {
+    const reasonText: Record<string, string> = {
+      'bank-unmatched': '银行支出未找到平台对应',
+      'bank-income': '银行收入无平台承载（如工资）',
+      'refund-unmatched': '退款未找到原单，保留为独立退款',
+    }
+    const why = reasonText[review.reason] || review.reason
+    if (review.state === 'resolved') {
+      return { kind: 'review', text: '存疑·已核实', full: `${why}；人工确认：${review.decision === 'dismissed' ? '标记误报' : '确认属实'}${review.note ? ' · ' + review.note : ''}`, tone: 'text-muted' }
+    }
+    return { kind: 'review', text: '存疑·待核实', full: `${why}；存疑默认不影响计入，请人工核实`, tone: 'text-amber' }
   }
   const tf = raw.__internal_transfer
   if (tf && typeof tf === 'object' && (tf as any).applied) {
@@ -135,6 +149,7 @@ export default function LedgerPage() {
   // filters
   const [viewDim, setViewDim] = useState<GroupDim>('counterparty')
   const [direction, setDirection] = useState('')
+  const [review, setReview] = useState('')
   const [category, setCategory] = useState('')
   const [source, setSource] = useState('')
   const [keyword, setKeyword] = useState('')
@@ -174,8 +189,8 @@ export default function LedgerPage() {
           start: startDate ? `${startDate} 00:00:00` : '',
           end: endDate ? `${endDate} 23:59:59` : '',
         }
-    return { owner: ownerFilter, direction, category, source, keyword, ...range, ...amountRange() }
-  }, [ownerFilter, direction, category, source, keyword, year, startDate, endDate, amountRange])
+    return { owner: ownerFilter, direction, review: review ? (review as 'pending' | 'resolved') : undefined, category, source, keyword, ...range, ...amountRange() }
+  }, [ownerFilter, direction, review, category, source, keyword, year, startDate, endDate, amountRange])
 
   const loadLedger = useCallback(async () => {
     const f = buildFilter()
@@ -349,7 +364,16 @@ export default function LedgerPage() {
     return (
       <td className="text-right">
         <div className="flex justify-end gap-2">
-          {mark?.kind === 'manual' ? (
+          {mark?.kind === 'review' && reviewOf(r)?.state === 'pending' ? (
+            <>
+              <button className="text-accent hover:underline flex items-center gap-1" title={t('确认该存疑属实，保留人工结论')} onClick={async () => { await resolveReview(r.id, 'confirmed'); setMsg(t('已确认存疑属实')); await reloadKeepingExpanded() }}>
+                <CircleCheck size={13} />{t('确认属实')}
+              </button>
+              <button className="text-muted hover:underline flex items-center gap-1" title={t('标记为误报，忽略该存疑提示')} onClick={async () => { await resolveReview(r.id, 'dismissed'); setMsg(t('已标记存疑误报')); await reloadKeepingExpanded() }}>
+                <CircleX size={13} />{t('标记误报')}
+              </button>
+            </>
+          ) : mark?.kind === 'manual' ? (
             <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销标记为处理前方向')} onClick={async () => { await restoreEntry(r.id); setMsg(t('已撤销人工标记')); await reloadKeepingExpanded() }}>
               <Undo2 size={13} />{t('撤销')}
             </button>
@@ -403,7 +427,7 @@ export default function LedgerPage() {
 
       {/* 筛选栏 */}
       <div className="card mb-4">
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-7 gap-3 items-end">
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-8 gap-3 items-end">
           <div>
             <label className="text-xs text-muted block mb-1">{t("分组方式")}</label>
             <select value={viewDim} onChange={e => changeDim(e.target.value as GroupDim)} className="w-full">
@@ -423,9 +447,15 @@ export default function LedgerPage() {
               <option value="">{t("全部")}</option>
               <option value="expense">{t("支出")}</option>
               <option value="income">{t("收入")}</option>
-              <option value="transfer">{t("转账")}</option>
-              <option value="refund">{t("退款")}</option>
-              <option value="ignore">{t("忽略")}</option>
+              <option value="neutral">{t("不计收支")}</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs text-muted block mb-1">{t("存疑")}</label>
+            <select value={review} onChange={e => { setReview(e.target.value); setPage(1) }} className="w-full">
+              <option value="">{t("全部")}</option>
+              <option value="pending">{t("待核实")}</option>
+              <option value="resolved">{t("已核实")}</option>
             </select>
           </div>
           <div>

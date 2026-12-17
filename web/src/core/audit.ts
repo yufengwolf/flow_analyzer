@@ -10,6 +10,7 @@ export type AuditAction =
   | 'refund_net' | 'refund_ignore' | 'refund_standalone'
   | 'cross_dedup' | 'cross_dedup_restore'
   | 'internal_transfer' | 'internal_transfer_restore'
+  | 'review_resolved'
   | 'family_ignore' | 'reclassify' | 'delete' | 'batch_delete'
 
 export interface ChangeSnapshot {
@@ -53,17 +54,19 @@ const ACTIONS: AuditAction[] = [
   'manual_ignore', 'manual_transfer', 'manual_expense', 'manual_income', 'manual_restore',
   'refund_net', 'refund_ignore', 'refund_standalone', 'cross_dedup', 'cross_dedup_restore',
   'internal_transfer', 'internal_transfer_restore',
+  'review_resolved',
   'family_ignore', 'reclassify', 'delete', 'batch_delete',
 ]
 
-const DELETE_ACTIONS = new Set<AuditAction>(['delete', 'batch_delete'])
+// 这些动作不改方向/金额/分类（存疑确认只写元数据），但仍需留痕，绕过"无字段变化"过滤
+const ALWAYS_LOG_ACTIONS = new Set<AuditAction>(['delete', 'batch_delete', 'review_resolved'])
 
 /**
  * 「有实际变化」才算一条处理记录：方向/金额/分类/子分类至少一项不同。
  * 删除类没有 after 快照，始终保留；其余如 ignore → ignore、独立退款未改动字段等一律不显示。
  * sql.js 是 SQLite，IS 可同时处理 NULL = NULL。
  */
-const MEANINGFUL_CHANGE_SQL = `(action IN ('delete','batch_delete') OR NOT (
+const MEANINGFUL_CHANGE_SQL = `(action IN ('delete','batch_delete','review_resolved') OR NOT (
   direction_before = direction_after
   AND amount_before IS amount_after
   AND category_before = category_after
@@ -90,7 +93,7 @@ export function logChange(db: FlowDB, input: LogInput): boolean {
   const subcategoryBefore = before.subcategory ?? e.subcategory ?? ''
   const subcategoryAfter = after.subcategory ?? e.subcategory ?? ''
 
-  if (!DELETE_ACTIONS.has(input.action)
+  if (!ALWAYS_LOG_ACTIONS.has(input.action)
     && directionBefore === directionAfter
     && amountBefore === amountAfter
     && categoryBefore === categoryAfter

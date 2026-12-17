@@ -11,6 +11,7 @@ import { classifyRows } from '@/core/classify'
 import { reconcileRefunds } from '@/core/refunds'
 import { reconcileCrossDedupe } from '@/core/crossDedupe'
 import { reconcileInternalTransfers } from '@/core/internalTransfer'
+import { reconcileReview } from '@/core/review'
 import type { ParsedRow, BalanceCheck } from '@/core/parsers/detect'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
@@ -235,6 +236,14 @@ export default function ImportPage() {
       }
     } catch {
       transferMsg = ' · 内部转账配对失败'
+    }
+
+    // 存疑标记（阶段二最后一步）：银行行无平台对应 / 独立退款未找到原单 → __review；
+    // 只加标记，不改方向、不影响计入，供后续聚合与人工核实参考。
+    try {
+      await reconcileReview()
+    } catch {
+      // 存疑扫描失败不影响导入结果，启动时会对账重试
     }
 
     // 退款全额净额化等过程仍可能产生 0 元行，统一清理，保证库里不留零金额流水

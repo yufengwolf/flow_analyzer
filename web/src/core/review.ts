@@ -1,0 +1,186 @@
+// 存疑标记 —— 阶段二全库聚合的最后一步（ARCHITECTURE.md §4.2）。
+//
+// 定位：银行卡是**补充通道**，业务语义由平台承载。平台适配器只覆盖大平台，
+// 小平台 / 线下 / 工资入账无法逐一接入。因此银行流水若找不到平台对应，
+// 不能默认它是"已归类清楚的正常收支"，而应打一个存疑标记，供后续聚合参考。
+//
+// 三条正交轴之外的**第四条正交轴**：只写 raw_json.__review，
+// 不改 direction、不改 category/amount、不进 isCounted()。
+// 即"存疑默认不影响计入"——工资走银行卡、线下消费走银行卡都没有平台对应，
+// 一律忽略会系统性少计；存疑的代价应该只是多一次人工核实。
+//
+// 幂等：pending 且 reason 一致则保留原 at；成功去重 / 配对后自动清除 pending；
+// 人工 resolved 永久保留，不自动改写。
+//
+// 触发的三种 reason：
+//   bank-unmatched    银行支出未找到平台对应
+//   bank-income       银行收入无平台承载（工资等）
+//   refund-unmatched  退款未找到原单（独立退款）
+
+import { getDB, type FlowDB } from './storage'
+import { logChange } from './audit'
+import { isBankSource } from './parsers/registry'
+import { isRefundRole } from './parsers/shared/rules'
+import type { LedgerEntry } from './types'
+
+export type ReviewReason = 'bank-unmatched' | 'bank-income' | 'refund-unmatched'
+export type ReviewState = 'pending' | 'resolved'
+export type ReviewDecision = 'confirmed' | 'dismissed'
+
+export interface ReviewMeta {
+  state: ReviewState
+  reason: ReviewReason
+  matchedBy?: string
+  detail?: string
+  at: string
+  by?: string
+  note?: string
+  decision?: ReviewDecision
+}
+
+export interface ReviewResult {
+  scanned: number
+  marked: number
+  cleared: number
+  preserved: number
+  details: { entryId: number; reason: ReviewReason; action: 'marked' | 'cleared' }[]
+}
+
+function rawOf(e: LedgerEntry): Record<string, unknown> {
+  try {
+    const p = JSON.parse(e.raw_json || '{}')
+    return p && typeof p === 'object' && !Array.isArray(p) ? p : {}
+  } catch {
+    return {}
+  }
+}
+
+function now(): string {
+  const d = new Date()
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+function asMeta(v: unknown): ReviewMeta | null {
+  return v && typeof v === 'object' && !Array.isArray(v) ? v as ReviewMeta : null
+}
+
+/**
+ * 判定该行是否存疑。返回 null 表示"已有别的解释 / 不该存疑"。
+ * 顺序体现优先级：已去重 / 内部转账 / 无效 / 退款已配对 都不再存疑；
+ * 独立退款优先于银行收入（更具体）。
+ */
+function decideReason(e: LedgerEntry, raw: Record<string, unknown>): { reason: ReviewReason; detail: string } | null {
+  const dedup = raw.__cross_dedup as { applied?: boolean; restored?: boolean } | undefined
+  if (dedup?.applied && !dedup.restored) return null
+  const internal = raw.__internal_transfer as { applied?: boolean; restored?: boolean } | undefined
+  if (internal?.applied && !internal.restored) return null
+  if (e.direction === 'neutral' || raw.__not_counted) return null
+  if (Math.abs(Number(e.amount) || 0) < 0.005) return null
+  const snapshot = raw.__refund_snapshot as { kind?: string } | undefined
+  if (snapshot?.kind === 'full') return null
+
+  // 独立退款本身就是 category=ignore，必须先于"已忽略行"判断，否则永远走不到
+  const refund = raw.__refund_applied as { action?: string; applied?: boolean; reason?: string } | undefined
+  if (refund?.action === 'standalone') {
+    return { reason: 'refund-unmatched', detail: String(refund.reason || '未找到对应原订单，保留为独立退款行') }
+  }
+  if (isRefundRole(raw) && refund?.applied) return null
+  // 其余已忽略行（无效原单 / 状态忽略）由各自元数据解释，不再存疑
+  if (e.category === 'ignore') return null
+
+  // 平台行自带业务语义，不参与"银行补充通道"的存疑判定
+  if (!isBankSource(e.source)) return null
+
+  const detail = String(raw['交易摘要'] ?? raw['摘要'] ?? e.description ?? '')
+  return { reason: e.direction === 'income' ? 'bank-income' : 'bank-unmatched', detail }
+}
+
+/** 写回 __review 到 raw_json（只动这一个字段，原始账单列与其它元数据不变） */
+function writeReview(db: FlowDB, e: LedgerEntry, raw: Record<string, unknown>, meta: ReviewMeta | null): void {
+  const next = { ...raw }
+  if (meta) next.__review = meta
+  else delete next.__review
+  db.run('UPDATE ledger_entries SET raw_json = ? WHERE id = ?', [JSON.stringify(next), e.id])
+}
+
+/**
+ * 阶段二存疑扫描。全库扫描、幂等：
+ *  - 新发现 → 写 pending，marked++
+ *  - pending 且 reason 一致 → 保留（不刷新 at）
+ *  - 不再存疑且是 pending → 清除（自动消解）
+ *  - resolved → 永久保留
+ */
+export async function reconcileReview(): Promise<ReviewResult> {
+  const db = await getDB()
+  const rows = db.exec('SELECT * FROM ledger_entries') as LedgerEntry[]
+  const result: ReviewResult = { scanned: 0, marked: 0, cleared: 0, preserved: 0, details: [] }
+
+  for (const e of rows) {
+    result.scanned++
+    const raw = rawOf(e)
+    const prev = asMeta(raw.__review)
+    if (prev?.state === 'resolved') { result.preserved++; continue }
+
+    const decided = decideReason(e, raw)
+    if (decided) {
+      if (prev?.state === 'pending' && prev.reason === decided.reason) {
+        result.preserved++
+        continue
+      }
+      writeReview(db, e, raw, {
+        state: 'pending',
+        reason: decided.reason,
+        matchedBy: 'aggregate-scan',
+        detail: decided.detail,
+        at: now(),
+      })
+      result.marked++
+      result.details.push({ entryId: e.id, reason: decided.reason, action: 'marked' })
+    } else if (prev?.state === 'pending') {
+      writeReview(db, e, raw, null)
+      result.cleared++
+      result.details.push({ entryId: e.id, reason: prev.reason, action: 'cleared' })
+    }
+  }
+
+  if (result.marked || result.cleared) await db.save()
+  return result
+}
+
+/** 人工确认存疑：confirmed（属实）/ dismissed（误报）。只作用于 pending 行。 */
+export async function resolveReview(
+  id: number,
+  decision: ReviewDecision,
+  note = '',
+): Promise<boolean> {
+  const db = await getDB()
+  const rows = db.exec('SELECT * FROM ledger_entries WHERE id = ?', [id]) as LedgerEntry[]
+  const e = rows[0]
+  if (!e) return false
+  const raw = rawOf(e)
+  const prev = asMeta(raw.__review)
+  if (!prev || prev.state !== 'pending') return false
+
+  writeReview(db, e, raw, {
+    ...prev,
+    state: 'resolved',
+    decision,
+    note,
+    by: 'user',
+    at: now(),
+  })
+  logChange(db, {
+    action: 'review_resolved',
+    entry: e,
+    reason: `存疑人工确认：${decision === 'confirmed' ? '确认属实' : '标记误报'}（${prev.reason}）${note ? ' · ' + note : ''}`,
+    detail: JSON.stringify({ reason: prev.reason, decision, note }),
+  })
+  await db.save()
+  return true
+}
+
+/** 读取一行的存疑元数据（供展示层用，避免各处重复解析 raw_json） */
+export function reviewOf(e: LedgerEntry): ReviewMeta | null {
+  return asMeta(rawOf(e).__review)
+}

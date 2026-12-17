@@ -224,7 +224,7 @@ export default function RulesPage() {
   const changeRows = useMemo(() => {
     if (!result) return []
     return onlyIgnored
-      ? result.changes.filter(c => c.old_direction !== 'ignore' && c.new_direction === 'ignore')
+      ? result.changes.filter(c => c.old_category !== 'ignore' && c.new_category === 'ignore')
       : result.changes
   }, [result, onlyIgnored])
 
@@ -547,7 +547,7 @@ export default function RulesPage() {
           <div className="font-semibold">{t("白名单（匹配即忽略）")}</div>
         </div>
         <div className="text-xs text-muted mb-4">
-          {t("对方账户命中这里的名字时，该笔账单会被自动标记为「忽略」（direction=ignore）。例如账户 A 转账给账户 B，两条都要忽略。可以是家庭成员、自己的其他账户或常来往的对手，需填写对方账户全名（含别名后缀）。")}
+          {t("对方账户命中这里的名字时，该笔账单会被自动标记为「忽略」（不计收支，不参与统计）。例如账户 A 转账给账户 B，两条都要忽略。可以是家庭成员、自己的其他账户或常来往的对手，需填写对方账户全名（含别名后缀）。")}
         </div>
         <div className="flex flex-wrap gap-2 mb-4">
           {whitelistEntries.map(f => (

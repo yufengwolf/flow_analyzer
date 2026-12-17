@@ -209,6 +209,15 @@ try {
 
   await navigate('/ledger')
   assert.ok(await waitFor('document.querySelectorAll("tbody tr[data-group]").length > 0'), '流水页未加载')
+  // 方向筛选只能暴露收敛后的三大类（外加“全部”），不得残留 transfer/refund/ignore
+  const dirOptions = await evaluate(`(() => {
+    const labels = [...document.querySelectorAll('label')];
+    const label = labels.find(x => x.textContent.trim() === '方向');
+    const sel = label?.parentElement?.querySelector('select');
+    return sel ? [...sel.options].map(o => o.value) : null;
+  })()`)
+  assert.ok(dirOptions, '未找到方向筛选下拉框')
+  assert.deepEqual(dirOptions, ['', 'expense', 'income', 'neutral'], '方向筛选枚举应为 全部/支出/收入/不计收支，不得残留旧枚举')
   assert.ok(!(await evaluate('document.body.innerText')).includes('零元店'), '0 元记录应在启动时被移除')
   // 非 0 元的 ignore 行保留：备注列应标记「白名单 · 已忽略」
   assert.ok(await evaluate(`(() => {
