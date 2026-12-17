@@ -77,3 +77,73 @@ export function parseFundingFromAccount(account: string, bankKey: string): Fundi
 export function fundingKey(f: FundingSource | null): string {
   return f && f.tail ? `${f.bank}:${f.tail}` : ''
 }
+
+// ---- 混合支付拆分（ARCHITECTURE.md §4.4 第一层）----
+// 收/付款方式用 & 拼接多来源，如「工商银行储蓄卡(1249)&余额宝&工商银行立减金」。
+// 只拆分并分类每一段，绝不拆金额：平台分摊规则是黑盒，硬算即构造数据。
+
+export type FundingPartKind = 'bank' | 'virtual' | 'discount' | 'other'
+
+export interface FundingPart {
+  kind: FundingPartKind
+  raw: string
+  label?: string            // 虚拟账户 / 优惠的展示名
+  bank?: string             // kind=bank 时的银行 key
+  bankLabel?: string
+  tail?: string             // kind=bank 时的卡尾号（候选关联的锚点）
+}
+
+export interface FundingSplit {
+  raw: string               // 完整原始串
+  sources: FundingPart[]
+  mixed: boolean            // 恒为 true（只在多来源时产出）
+  count: number
+}
+
+const VIRTUAL_WORDS = ['余额宝', '零钱通', '零钱', '余额', '花呗', '白条', '月付']
+const DISCOUNT_WORDS = ['立减金', '满减', '红包', '优惠', '折扣', '返现', '补贴', '券']
+
+function classifyPart(seg: string): FundingPart {
+  // 银行段须同时有银行别名和尾号；「工商银行立减金」无尾号，落到下面的 discount。
+  const bank = parseFundingFromPayment(seg)
+  if (bank) {
+    return { kind: 'bank', raw: seg, bank: bank.bank, bankLabel: bank.bankLabel, tail: bank.tail }
+  }
+  for (const w of DISCOUNT_WORDS) if (seg.includes(w)) return { kind: 'discount', raw: seg, label: seg }
+  for (const w of VIRTUAL_WORDS) if (seg.includes(w)) return { kind: 'virtual', raw: seg, label: seg }
+  return { kind: 'other', raw: seg, label: seg }
+}
+
+/**
+ * 按 &（兼容全角 &）拆分多来源。只有拆出 ≥2 段才返回，单一来源返回 null（无需线索）。
+ * 结果写入 raw_json.__funding_split，只记录来源构成，不碰金额。
+ */
+export function parseFundingSplit(payment: string): FundingSplit | null {
+  const raw = String(payment || '').trim()
+  if (!raw) return null
+  const segs = raw.split(/[&＆]/).map(s => s.trim()).filter(Boolean)
+  if (segs.length < 2) return null
+  const sources = segs.map(classifyPart)
+  return { raw, sources, mixed: true, count: sources.length }
+}
+
+/** 读取一行的 __funding_split（供展示层 / 候选关联用） */
+export function fundingSplitOf(raw: Record<string, unknown>): FundingSplit | null {
+  const v = raw.__funding_split
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const s = v as FundingSplit
+  return Array.isArray(s.sources) && s.sources.length >= 2 ? s : null
+}
+
+/** 混合支付拆分里的所有「银行:尾号」锚点，供阶段二候选关联复用 */
+export function fundingSplitKeys(split: FundingSplit | null): string[] {
+  if (!split) return []
+  const keys: string[] = []
+  for (const p of split.sources) {
+    if (p.kind === 'bank' && p.bank && p.tail) {
+      const k = `${p.bank}:${p.tail}`
+      if (!keys.includes(k)) keys.push(k)
+    }
+  }
+  return keys
+}

@@ -2,7 +2,7 @@
 // 各平台的列映射写在 adapters/<key>.ts，新增平台不用改这里。
 
 import type { FingerprintMode, ParsedRow, TableData } from '../types'
-import { parseFundingFromPayment } from '../../funding'
+import { parseFundingFromPayment, parseFundingSplit } from '../../funding'
 import { computeFingerprint } from './fingerprint'
 import { isRefundRow, mapDirection, markRefundRole, normalize, parseAmount, parseDatetime, refundSnapshot, shouldIgnore } from './rules'
 
@@ -66,6 +66,7 @@ export function parseTableRows(spec: TableSpec, table: TableData): ParsedRow[] {
     const counterparty = getField(mapped, spec.fields.counterparty)
     const paymentMethod = getField(mapped, spec.fields.paymentMethod)
     const funding = parseFundingFromPayment(paymentMethod)
+    const fundingSplit = parseFundingSplit(paymentMethod)
     const scope = normalize(table.meta?.scope || '')
     const fp = computeFingerprint({
       source: spec.key,
@@ -81,6 +82,7 @@ export function parseTableRows(spec: TableSpec, table: TableData): ParsedRow[] {
       ...mapped,
       __account_scope: scope,
       ...(funding ? { __funding_source: funding } : {}),
+      ...(fundingSplit ? { __funding_split: fundingSplit } : {}),
       ...(snapshot ? { __refund_snapshot: {
         original: snapshot.original, refunded: snapshot.refunded,
         kind: snapshot.kind, note: snapshot.note,

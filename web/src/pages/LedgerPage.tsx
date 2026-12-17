@@ -12,6 +12,7 @@ import { restoreInternalTransfer } from '@/core/internalTransfer'
 import { restoreSettlement, settlementMetaOf } from '@/core/settlement'
 import { reviewOf, resolveReview } from '@/core/review'
 import { isCounted } from '@/core/counting'
+import { fundingSplitOf } from '@/core/funding'
 import { sourceLabel } from '@/core/parsers/registry'
 import type { LedgerEntry } from '@/core/types'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
@@ -364,8 +365,26 @@ export default function LedgerPage() {
 
   const renderEntryNote = (r: LedgerEntry) => {
     const mark = getRowMark(r)
-    if (!mark) return <td></td>
-    return <td className={`text-xs truncate max-w-[190px] ${mark.tone}`} title={t(mark.full) || ''}>{t(mark.text)}</td>
+    const split = fundingSplitOf(parseRaw(r))
+    // 混合支付只作线索：独立显示，不与对账/存疑标记互相覆盖（一行可同时有两种）
+    const splitBadge = split
+      ? (() => {
+          const parts = split.sources.map(p => {
+            if (p.kind === 'bank') return `${p.bankLabel || p.bank}${p.tail ? '(' + p.tail + ')' : ''}`
+            return p.label || p.raw
+          }).join(' + ')
+          return <span className="text-muted" title={`${t('收/付款方式')}: ${split.raw}　|　${t('金额不等时仅作查单线索，不自动抵消')}`}>
+            {t('混合支付')}·{t('{n} 来源', { n: split.count })}：{parts}
+          </span>
+        })()
+      : null
+    if (!mark && !splitBadge) return <td></td>
+    return (
+      <td className="text-xs max-w-[260px]">
+        {mark && <div className={`truncate ${mark.tone}`} title={t(mark.full) || ''}>{t(mark.text)}</div>}
+        {splitBadge && <div className="truncate">{splitBadge}</div>}
+      </td>
+    )
   }
 
   const renderEntryActions = (r: LedgerEntry) => {

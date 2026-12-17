@@ -14,6 +14,7 @@
 6. 处理分**两阶段**：阶段一单账单内部（并行、只看本文件），阶段二全库聚合（跨平台去重 / 退款 / 内部转账 / 存疑）。ignore 分前后，唯一标准是"判断所需信息是否在本账单内"。
 7. **银行卡是补充通道**：业务语义由平台承载；平台账单无法覆盖线下消费，所以"银行支出无平台对应"不判错，记存疑标记供人工核实。存疑是正交轴，**默认不影响计入**。银行**收入**（工资 / 报销 / 理财入账）本就不由平台承载，是正常入账，**不存疑**。
 8. **消费信贷还款是清偿、不是新支出**：信用卡 / 花呗 / 白条 / 月付的还款，对应消费已在平台账单计过一次，银行这笔只是清偿，再计一次就是重复 → 阶段一打 `__settlement` 元数据，不计收支也不存疑。房贷 / 车贷月供是大额真实支出（主要还利息、无平台承载），由词库 `keep` 豁免，照常计入。
+9. **混合支付金额天然不等，多来源只作线索、不自动抵消**：支付宝 / 微信「收/付款方式」用 `&` 拼接多来源（银行卡 + 余额宝 + 立减金 / 优惠）。平台记的是订单全额，银行只记它实际扣的那一段，两者金额必然不同——精确金额匹配在这里失效。阶段一把多来源拆成 `__funding_split` 元数据并展示；阶段二对金额闸门失败的银行行，用「同卡尾号 + 时间窗」找金额不等的疑似订单，记为 `bank-unmatched` 存疑并附 `__funding_candidate` 候选清单供人工核实。**绝不按候选自动扣减金额，绝不反推各来源的分摊额**（平台分摊规则是黑盒，硬算即构造数据）。
 
 ---
 
@@ -26,24 +27,26 @@ flowchart TD
         B --> C["ParsedRow<br/>三值方向 + raw_json 角色标记"]
         C --> D["classifyRows<br/>大类闸门 → 大类内选词"]
     end
+    C --> C2["parseFundingSplit<br/>多来源 → __funding_split"]
     D --> E["写入 IndexedDB / sql.js"]
     subgraph S2["阶段二 · 全库聚合（串行，全库扫描）"]
         E --> I["reconcileInternalTransfers<br/>家人往来 → __internal_transfer"]
         I --> F["reconcileCrossDedupe<br/>银行重复 → __cross_dedup"]
         F --> G["reconcileRefunds<br/>退款配对 → __refund_applied"]
         G --> V["reconcileReview<br/>未匹配 → __review 存疑"]
-        V --> H["removeZeroAmountEntries<br/>清理零金额"]
+        V --> W["reconcileFundingCandidates<br/>混合支付线索 → __funding_candidate"]
+        W --> H["removeZeroAmountEntries<br/>清理零金额"]
     end
     H --> J["报表 / 图表 / 洞察 / 流水"]
 
     classDef core fill:#1e3a5f,stroke:#60a5fa,color:#ffffff
-    class C,D,F,G,V core
+    class C,C2,D,F,G,V,W core
 ```
 
 **读取顺序是硬约束**：
 
 - 阶段一（导入，`web/src/pages/ImportPage.tsx`）：`detect → parse → classify → 入库`，逐账单独立。
-- 阶段二（导入尾 + 启动，`ImportPage.tsx` / `useBootstrap.ts`）：`内部转账 → 去重 → 退款 → 存疑 → 清零金额`，全库扫描、幂等。
+- 阶段二（导入尾 + 启动，`ImportPage.tsx` / `useBootstrap.ts`）：`内部转账 → 去重 → 退款 → 存疑 → 混合支付候选 → 清零金额`，全库扫描、幂等。
 - 阶段一早于阶段二不冲突：分类闸门读解析时已定的三值方向与 `__refund_role`，聚合不改方向。
 - 报表、图表、洞察、流水展示统一通过 `counting.ts` 读取，不各自解释 `direction`。
 - `reconcileReview`（存疑标记）已落地（`web/src/core/review.ts`），阶段二末尾全库扫描、幂等，设计见 §4.2。
@@ -102,6 +105,7 @@ flowchart TD
 | `status` | `交易状态` | `当前状态` | `交易状态` | `交易摘要` | `摘要` |
 | `order_id` | `交易订单号` → `商家订单号` | `交易单号` → `商户单号` | `交易订单号` → `商户订单号` | `日志号`（**银行没有订单号**） | `序号`（**银行没有订单号**） |
 | `funding_source` | `parseFundingFromPayment(收/付款方式)` | `parseFundingFromPayment(支付方式)` | `parseFundingFromPayment(收/付款方式)` | `parseFundingFromAccount(账户,'abc')` 取末 4 位 | `parseFundingFromAccount(卡号,'icbc')` 取末 4 位 |
+| `funding_split`（派生，写 `raw_json.__funding_split`） | `parseFundingSplit(收/付款方式)`：`&` 拆段 | `parseFundingSplit(支付方式)`：`&` 拆段 | `parseFundingSplit(收/付款方式)`：`&` 拆段 | — （银行无多来源拼串） | — （银行无多来源拼串） |
 | `raw_json` | 整行原始列 + `__account_scope` / `__funding_source` / `__refund_snapshot` / `__refund_role` / `__not_counted` | 同左 | 同左 | 9 个原始列 + `户名/账户/电子流水号` + 上述 `__` 字段 | 12 个原始列 + `户名/卡号/起止日期` + 上述 `__` 字段 |
 | `fingerprint()` | `auto`：有订单号 → 订单+金额+时间+对方+说明哈希；无 → 整行哈希 | 同左 | `row`：订单号 + 整行 raw_json 哈希（同订单多商品/分期各自独立） | `row`：日志号 + 整行哈希，作用域 `户名\|账户` | `row`：序号 + 整行哈希，作用域 `户名\|账号` |
 
@@ -123,6 +127,7 @@ flowchart TD
 |---|---|---|---|
 | `__account_scope` | 所有适配器 | `户名\|账户`（表格取 `table.meta.scope`，常为空） | 指纹跨账号隔离；退款配对校验同账户 |
 | `__funding_source` | 所有适配器（有银行卡时） | `{bank, bankLabel, tail, raw}` | 跨平台去重强锚点；虚拟账户不写 |
+| `__funding_split` | 表格适配器（有 `&` 多来源时） | `{raw, sources:[{kind,raw,label?,bank?,tail?}], mixed, count}` | 混合支付线索；阶段二候选关联 + 流水页展示；不参与金额计算 |
 | `__refund_role` | 表格 / 银行适配器、`refunds.ts` | 固定 `'refund'` | 标记“钱进来的这一行是退款”，报表按负支出冲减，绝不虚增收入 |
 | `__refund_snapshot` | 表格适配器 | `{original, refunded, kind:'full'\|'partial', note}` | 账单自带的“已全额退款 / 已退款¥X”信息 |
 | `__not_counted` | 解析层 | `'status'` / `'direction'` | 交易状态无效或原始不计收支；方向保持原值 |
@@ -132,6 +137,7 @@ flowchart TD
 | `__settlement` | `parsers/shared/settlement.ts`（阶段一分类时） | `{kind:'consume-repay', word, field, original:{category,subcategory}, applied, restored?, at}` | 消费信贷还款（清偿）；`isCounted()` 排除，撤销恢复原分类 |
 | `__classify_ignored_by` | `classify.ts` | `'status'` / `'family'` | 分类层把行判为不计收支的原因 |
 | `__manual_mark` | `audit.ts` | `{direction, reason, marked_at}` | 人工标记；重算时最高优先级 |
+| `__funding_candidate` | `fundingCandidate.ts`（阶段二） | `{candidates:[{id,source,amount,occurred_at,description,fundingSplit,reason}], at}` | 金额闸门失败的银行行的疑似混合支付订单清单；纯线索，不自动抵消、不改金额方向；随行去重/配对成功而清除 |
 
 ### 1.4 归一化规则
 
@@ -146,6 +152,7 @@ flowchart TD
 | 状态无效 | `shouldIgnore(status, amount)` | 零金额或状态含 `交易关闭\|对方已退还\|已全额退款\|已关闭`；**不改方向**，写 `category=ignore` + `__not_counted` |
 | 银行退款 | `isBankRefund()` | 摘要含“退款”且不含“退款失败/未成功”；银行无平台状态列 |
 | 卡尾号 | `parseFundingFromPayment/Account()` | 银行别名表；括号里 4–6 位优先，账号取末 4 位；虚拟账户无尾号 |
+| 混合支付拆分 | `parseFundingSplit()` | 按 `&` 拆段；每段判 `bank`（银行+尾号）/ `virtual`（余额宝/零钱/花呗）/ `discount`（立减金/优惠/红包）；≥2 段记 `mixed=true`；只记录不拆金额 |
 | 指纹 | `computeFingerprint()` | `v3\|source\|scope\|orderId\|…`；`__` 内部字段不进哈希；`row` 模式整行哈希 |
 | 余额链 | `checkBalanceChain()` | 农行 `desc`、工行 `asc`；只报告不改数据 |
 
@@ -450,13 +457,62 @@ flowchart TD
 
 **为何不放阶段二**：判定只需本行的摘要 / 对方 / 附言，不依赖其它账单导没导入，符合"阶段一判断内在属性"的分界；也和去重 / 退款 / 内部转账正交、互不覆盖。
 
+### 4.4 混合支付拆分与候选关联
+
+支付宝 / 微信的「收/付款方式」会把一笔支付拆到多个来源，用 `&` 拼接，例如 `工商银行储蓄卡(1249)&余额宝&工商银行立减金`。平台记的是**订单全额**（3,499.02），银行流水只记它实际扣的那一段（2,649.27）——差额走的是余额宝 / 立减金，根本不进银行卡。同理退款按原路比例返回，平台退款额与银行入账额也不等。这直接击穿"金额精确到分"的匹配前提。
+
+处理分两层，**都只作线索、不自动抵消金额**：
+
+#### 第一层 · 阶段一：拆分并存证（`__funding_split`）
+
+| 维度 | 取值 / 结构 |
+|---|---|
+| 载体 | `raw_json.__funding_split = { raw, sources:[{kind, raw, label?, bank?, tail?}], mixed, count }` |
+| 拆分 | `parseFundingSplit(payment)` 按 `&` 切段（兼容全角 `＆`）；每段判三类：`bank`（命中银行别名 + 尾号）/ `virtual`（余额宝 / 零钱 / 花呗 / 白条）/ `discount`（立减金 / 优惠 / 红包 / 满减） |
+| 触发 | 有 `&` 且拆出 ≥2 段才写；单一来源不写（无需线索） |
+| 边界 | **只记录来源构成，不拆金额**：立减金全额抵 / 按比例抵 / 不退，各平台规则是黑盒，反推分摊额就是构造数据 |
+| 展示 | 流水页备注列显示"混合支付·N 来源"，hover 给出完整来源串 |
+
+**为何在阶段一**：拆分只看本行「收/付款方式」文本，不依赖其它账单，是行内固有属性；与去重 / 退款 / 清偿完全正交。
+
+#### 第二层 · 阶段二：金额不等候选关联（`__funding_candidate`）
+
+对**金额闸门失败**的银行行（已被 `reconcileReview` 标 `bank-unmatched`），找"金额不等但很可能是同一笔"的疑似平台订单，挂到存疑行上供人工核实。
+
+| 维度 | 实现 |
+|---|---|
+| 触发对象 | 银行支出行，且 `__review.reason='bank-unmatched'`（精确金额 / 合并扣款 / 5 元容差三轮都没命中） |
+| 候选条件 | 平台行带 `__funding_split.mixed=true`；候选来源里含与该银行行**同卡尾号**（`bank:tail`）；时间在 4 小时窗内；平台金额 > 银行金额（差额是其它来源承担的部分） |
+| 写入 | 银行行 `raw_json.__funding_candidate = { candidates:[{id, source, amount, occurred_at, description, fundingSplit, reason}], at }`；`reason` 记"金额不等，疑似混合支付拆分" |
+| 幂等与消解 | 候选集一致则不重写 `at`；银行行被去重 / 配对成功 → `__review` 清除时一并删 `__funding_candidate`；人工 resolved 的存疑行保留不覆盖 |
+| 计入影响 | **无**：不自动扣减金额、不改方向分类、`isCounted()` 不读该字段；只是把"查相关订单"的线索摆在流水页 |
+| 审计 | 自动标记不写 `change_log`（与 `reconcileReview` 一致，避免全库噪音）；人工核实走既有 `review_resolved` |
+
+红线（两条，缺一不可）：
+
+1. **不按候选自动抵消金额**——同卡几分钟内多笔消费很常见，金额又不等，自动合并必然错配。
+2. **不反推来源分摊**——立减金 / 红包的抵扣规则是平台黑盒，银行只看得见实际进出。
+
+```mermaid
+flowchart TD
+    A["阶段二：银行行已标 bank-unmatched"] --> B{"带 __funding_split.mixed<br/>且来源含同卡尾号？"}
+    B -->|否| Z["保持 bank-unmatched，无候选"]
+    B -->|是| C{"平台金额 > 银行金额<br/>时间差 ≤ 4h？"}
+    C -->|否| Z
+    C -->|是| D["__funding_candidate<br/>挂候选订单清单"]
+    D --> E["流水页显示候选线索<br/>人工核实 / 后续重扫消解"]
+```
+
+**为何不放阶段一**：候选判定要扫全库平台行、按尾号和时间比对，是跨账单聚合，只能在阶段二做；和阶段一的行内拆分职责分离。
+
 ---
 
 ## 5. 展示与处理记录
 
 - 流水金额列：`isCreditSide(row)` 按 `direction === 'income' && !isRefundEntry(row)` 判收入列；退款落支出侧但显示为正数入账颜色，未被计入的行灰显。
 - 方向文案：`formatDirection()` 只输出 `支出 / 收入 / 不计收支`（`web/src/utils/format.ts`）。
-- 流水备注标记：白名单、状态无效、跨平台重复、内部转账、退款、手工标记都从 `row.raw_json` 与 `change_log` 还原，不靠 `direction` 猜。
+- 流水备注标记：白名单、状态无效、跨平台重复、内部转账、退款、混合支付、候选关联、手工标记都从 `row.raw_json` 与 `change_log` 还原，不靠 `direction` 猜。
+- 混合支付：备注列显示"混合支付·N 来源"，hover 给出 `收/付款方式` 完整来源串（含余额宝 / 立减金等）；银行存疑行若有候选，hover 列出金额不等的疑似订单（金额、平台、时间），仅供人工查证，不改写金额。
 - 处理记录按对方分组，记录 `direction_before / direction_after / amount / category / reason`，所有非删除操作只在字段真变化时写一条。
 - 金额区间筛选在流水页与自定义日期同一行；上下限自动交换。
 
@@ -466,7 +522,7 @@ flowchart TD
 
 | 类别 | 命令 / 文件 | 作用 |
 |---|---|---|
-| 单元测试 | `npm test` | 7 个脚本：P0、大类闸门、账户作用域、分类层级、内部转账、报表视图、处理记录 |
+| 单元测试 | `npm test` | P0、大类闸门、账户作用域、分类层级、内部转账、报表视图、处理记录、混合支付拆分、候选关联、清偿、存疑、种子回退 |
 | 大类闸门 | `npm run check:major-class` | `flowOf / majorClassOf / classifyRow` 的闸门、兜底、退款侧、白名单 |
 | 真实账单 | `npm run check:real-major-class` | 导入 8 份真实支付宝/微信账单，读 IndexedDB sqlite 实测分类归属 |
 | 浏览器回归 | `npm run check:ledger-views`、`check:cross-dedupe`、`check:import-owner-prompt`、`check:mobile-layout` 等 | 真实 Chrome headless 验证 UI 与 DB |
@@ -494,7 +550,8 @@ flowchart TD
 | 提取 | 方向/金额/时间/退款规则 | `web/src/core/parsers/shared/rules.ts` |
 | 提取 | 5 个适配器 | `web/src/core/parsers/adapters/{alipay,wechat,jd,abc,icbc}.ts` |
 | 提取 | 指纹 v3 | `web/src/core/parsers/shared/fingerprint.ts` |
-| 提取 | 卡尾号解析 | `web/src/core/funding.ts` |
+| 提取 | 卡尾号解析 + 混合支付拆分 | `web/src/core/funding.ts`（`parseFundingFromPayment` / `parseFundingSplit`） |
+| 对账 | 混合支付候选关联 | `web/src/core/fundingCandidate.ts`（`reconcileFundingCandidates`） |
 | 入口 | 数据库行类型（字符串 raw_json） | `web/src/core/types.ts` |
 | 大类 | 计入口径（唯一真相来源） | `web/src/core/counting.ts` |
 | 大类 | 退款对账 | `web/src/core/refunds.ts` |
@@ -517,9 +574,12 @@ flowchart TD
 | 存疑标记 `reconcileReview()` + `__review` | §4.2 | **已落地**：阶段二末尾全库扫描，两类 reason（`bank-unmatched` / `refund-unmatched`）、幂等、自动消解；银行收入不存疑；`counting.ts` 不读该字段；流水页加标记与筛选 |
 | 存疑消解与人工确认 `resolveReview()` | §4.2 | **已落地**：`confirmed`/`dismissed` 只作用 pending，写 `state/decision/note` + `change_log` 一条 `review_resolved` |
 | 消费信贷清偿 `__settlement` | §4.3 | **已落地**：阶段一词库识别（keep 优先豁免房贷车贷）、`isCounted()` 排除、不存疑、流水页标记与撤销、处理记录留痕 |
+| 混合支付拆分 `__funding_split` | §4.4 第一层 | **设计中**：阶段一按 `&` 拆多来源存元数据、流水页展示；只记录不拆金额 |
+| 金额不等候选关联 `__funding_candidate` | §4.4 第二层 | **设计中**：阶段二对 `bank-unmatched` 行按同卡尾号+时间窗挂候选订单，纯线索不抵消金额 |
 | 三条铁律的字段归位 | 对话定案 | 后续迭代：派生结论仍混在 `raw_json.__*` 与实体列之间，按"原始区只读 / 派生结论单一落点 / 覆盖项独立"逐步收口，保持幂等 |
 
 > 存疑模型已实现并通过单元测试（`review.test.mjs`）、真实 Chrome 链路（`review-browser-check.mjs`）与 8 份真实账单端到端回归。
 > 消费信贷清偿已实现并通过单元测试（`settlement.test.mjs`）、真实 Chrome 链路（`settlement-browser-check.mjs`）。
+> 混合支付两层（§4.4）按设计分两个 commit 落地：先拆分+展示，再候选关联，各自带单元测试与浏览器回归。
 
 > 词库校准说明：`seeds/settlements.json` 的光杆动作词（还款 / 代还 / 结清等）是通用兜底，具体产品词可在本地 `settlements.user.json` 增补。命中词以真实银行摘要为准，不凭空罗列；本地词库不进仓库 / 不上传。

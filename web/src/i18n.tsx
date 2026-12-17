@@ -418,6 +418,11 @@ const DICT: Record<string, Partial<Record<Lang, string>>> = {
   "已确认存疑属实": { en: "Confirmed as valid" },
   "已标记存疑误报": { en: "Marked as false positive" },
   "存疑人工确认": { en: "Review resolved" },
+  // 混合支付拆分（§4.4 第一层：多来源只作线索）
+  "混合支付": { en: "Mixed payment" },
+  "{n} 来源": { en: "{n} sources" },
+  "收/付款方式": { en: "Payment method" },
+  "金额不等时仅作查单线索，不自动抵消": { en: "A clue for manual lookup when amounts differ; never auto-offset" },
   // 消费信贷清偿（信用卡 / 花呗 / 白条 / 月付还款）
   "消费信贷还款·已忽略": { en: "Credit repayment · ignored" },
   "消费信贷还款·不计收支": { en: "Credit repayment · not counted" },
