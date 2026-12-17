@@ -6,10 +6,12 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "node tests/p0.test.mjs && node tests/major-class.test.mjs && node tests/settlement.test.mjs && node tests/funding-split.test.mjs && node tests/review.test.mjs && node tests/account-scope.test.mjs && node tests/taxonomy-layers.test.mjs && node tests/seed-fallback.test.mjs && node tests/internal-transfer.test.mjs && node tests/report-views.test.mjs && node tests/audit.test.mjs",
+    "test": "node tests/p0.test.mjs && node tests/major-class.test.mjs && node tests/settlement.test.mjs && node tests/funding-split.test.mjs && node tests/funding-candidate.test.mjs && node tests/review.test.mjs && node tests/account-scope.test.mjs && node tests/taxonomy-layers.test.mjs && node tests/seed-fallback.test.mjs && node tests/internal-transfer.test.mjs && node tests/report-views.test.mjs && node tests/audit.test.mjs",
     "check:settlement": "node tests/settlement.test.mjs",
     "check:funding-split": "node tests/funding-split.test.mjs",
     "check:funding-split-browser": "node tests/funding-split-browser-check.mjs",
+    "check:funding-candidate": "node tests/funding-candidate.test.mjs",
+    "check:funding-candidate-browser": "node tests/funding-candidate-browser-check.mjs",
     "check:settlement-browser": "node tests/settlement-browser-check.mjs",
     "check:review": "node tests/review.test.mjs",
     "check:review-browser": "node tests/review-browser-check.mjs",

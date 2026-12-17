@@ -6,6 +6,7 @@ import { ensureSeeded } from '@/core/seed'
 import { reconcileCrossDedupe } from '@/core/crossDedupe'
 import { reconcileRefunds } from '@/core/refunds'
 import { reconcileReview } from '@/core/review'
+import { reconcileFundingCandidates } from '@/core/fundingCandidate'
 import { removeZeroAmountEntries } from '@/core/ledger'
 import { useApp } from '@/store/app'
 
@@ -25,6 +26,8 @@ export function useBootstrap() {
           await reconcileRefunds()
           // 存疑标记（银行卡补充通道 / 独立退款）：只加标记，不改方向、不影响计入
           await reconcileReview()
+          // 混合支付候选线索（§4.4 第二层）：bank-unmatched 行挂金额不等的疑似订单，只作查单线索
+          await reconcileFundingCandidates()
           await removeZeroAmountEntries()
         } catch { /* 退款对账 / 存疑扫描失败不阻断应用启动 */ }
         // 收集已有 owners

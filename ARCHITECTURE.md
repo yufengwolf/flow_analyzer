@@ -574,12 +574,12 @@ flowchart TD
 | 存疑标记 `reconcileReview()` + `__review` | §4.2 | **已落地**：阶段二末尾全库扫描，两类 reason（`bank-unmatched` / `refund-unmatched`）、幂等、自动消解；银行收入不存疑；`counting.ts` 不读该字段；流水页加标记与筛选 |
 | 存疑消解与人工确认 `resolveReview()` | §4.2 | **已落地**：`confirmed`/`dismissed` 只作用 pending，写 `state/decision/note` + `change_log` 一条 `review_resolved` |
 | 消费信贷清偿 `__settlement` | §4.3 | **已落地**：阶段一词库识别（keep 优先豁免房贷车贷）、`isCounted()` 排除、不存疑、流水页标记与撤销、处理记录留痕 |
-| 混合支付拆分 `__funding_split` | §4.4 第一层 | **设计中**：阶段一按 `&` 拆多来源存元数据、流水页展示；只记录不拆金额 |
-| 金额不等候选关联 `__funding_candidate` | §4.4 第二层 | **设计中**：阶段二对 `bank-unmatched` 行按同卡尾号+时间窗挂候选订单，纯线索不抵消金额 |
+| 混合支付拆分 `__funding_split` | §4.4 第一层 | **已落地**：阶段一按 `&` 拆多来源存元数据、流水页展示徽标与来源 hover；只记录不拆金额，不改计入 |
+| 金额不等候选关联 `__funding_candidate` | §4.4 第二层 | **已落地**：阶段二对 `bank-unmatched` 行按同卡尾号+4h 时间窗+平台金额>银行金额挂候选；纯线索不抵消金额，幂等/消解/resolved 保留 |
 | 三条铁律的字段归位 | 对话定案 | 后续迭代：派生结论仍混在 `raw_json.__*` 与实体列之间，按"原始区只读 / 派生结论单一落点 / 覆盖项独立"逐步收口，保持幂等 |
 
 > 存疑模型已实现并通过单元测试（`review.test.mjs`）、真实 Chrome 链路（`review-browser-check.mjs`）与 8 份真实账单端到端回归。
 > 消费信贷清偿已实现并通过单元测试（`settlement.test.mjs`）、真实 Chrome 链路（`settlement-browser-check.mjs`）。
-> 混合支付两层（§4.4）按设计分两个 commit 落地：先拆分+展示，再候选关联，各自带单元测试与浏览器回归。
+> 混合支付两层（§4.4）已分两个 commit 落地：先拆分+展示（`funding-split.test.mjs` / `funding-split-browser-check.mjs`），再候选关联（`funding-candidate.test.mjs` / `funding-candidate-browser-check.mjs`），均通过单元测试与真实 Chrome 回归。
 
 > 词库校准说明：`seeds/settlements.json` 的光杆动作词（还款 / 代还 / 结清等）是通用兜底，具体产品词可在本地 `settlements.user.json` 增补。命中词以真实银行摘要为准，不凭空罗列；本地词库不进仓库 / 不上传。

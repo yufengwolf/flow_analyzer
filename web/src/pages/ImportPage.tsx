@@ -13,6 +13,7 @@ import { settlementMetaOf } from '@/core/settlement'
 import { reconcileCrossDedupe } from '@/core/crossDedupe'
 import { reconcileInternalTransfers } from '@/core/internalTransfer'
 import { reconcileReview } from '@/core/review'
+import { reconcileFundingCandidates } from '@/core/fundingCandidate'
 import type { ParsedRow, BalanceCheck } from '@/core/parsers/detect'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
@@ -258,6 +259,13 @@ export default function ImportPage() {
       await reconcileReview()
     } catch {
       // 存疑扫描失败不影响导入结果，启动时会对账重试
+    }
+
+    // 混合支付候选线索（§4.4 第二层）：bank-unmatched 银行行挂金额不等的疑似平台订单，只作查单线索
+    try {
+      await reconcileFundingCandidates()
+    } catch {
+      // 候选扫描失败不影响导入结果，启动时会对账重试
     }
 
     // 退款全额净额化等过程仍可能产生 0 元行，统一清理，保证库里不留零金额流水

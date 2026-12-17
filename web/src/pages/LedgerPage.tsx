@@ -11,6 +11,7 @@ import { restoreCrossDedup } from '@/core/crossDedupe'
 import { restoreInternalTransfer } from '@/core/internalTransfer'
 import { restoreSettlement, settlementMetaOf } from '@/core/settlement'
 import { reviewOf, resolveReview } from '@/core/review'
+import { fundingCandidatesOf } from '@/core/fundingCandidate'
 import { isCounted } from '@/core/counting'
 import { fundingSplitOf } from '@/core/funding'
 import { sourceLabel } from '@/core/parsers/registry'
@@ -80,10 +81,14 @@ function getRowMark(r: LedgerEntry): RowMark | null {
       'refund-unmatched': '退款未找到原单，保留为独立退款',
     }
     const why = reasonText[review.reason] || review.reason
+    const cands = fundingCandidatesOf(r)?.candidates || []
+    const clue = cands.length
+      ? `；疑似混合支付订单 ${cands.length} 笔：` + cands.map(c => `${c.source} ¥${Number(c.amount).toFixed(2)} ${formatDateTime(c.occurred_at)}`).join('、') + '（仅查单线索，未自动抵消）'
+      : ''
     if (review.state === 'resolved') {
       return { kind: 'review', text: '存疑·已核实', full: `${why}；人工确认：${review.decision === 'dismissed' ? '标记误报' : '确认属实'}${review.note ? ' · ' + review.note : ''}`, tone: 'text-muted' }
     }
-    return { kind: 'review', text: '存疑·待核实', full: `${why}；存疑默认不影响计入，请人工核实`, tone: 'text-amber' }
+    return { kind: 'review', text: cands.length ? '存疑·疑似混合支付' : '存疑·待核实', full: `${why}；存疑默认不影响计入，请人工核实${clue}`, tone: 'text-amber' }
   }
   const settle = settlementMetaOf(r)
   if (settle && settle.applied && !settle.restored) {
