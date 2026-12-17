@@ -2,7 +2,7 @@
 // 口径与 reports.ts 一致：支出报表带 refund 做净额扣减，退款以负数计入金额、但不计消费笔数。
 
 import type { LedgerEntry } from './types'
-import { isCounted } from './counting'
+import { isCounted, isRefundEntry, signedAmount } from './counting'
 
 export interface Bucket { key: string; amount: number; count: number }
 
@@ -70,11 +70,11 @@ function bumpCount<K>(map: Map<K, number>, key: K) {
 
 /**
  * 计算消费习惯。传入的 rows 应与支出报表同源（buildReport kind='expense' 的 filtered）：
- * 即只包含 direction=expense 与 direction=refund 的行；调用方负责按 owner/日期过滤。
+ * 即支出方向的行 + 带 __refund_role 的退款行；调用方负责按 owner/日期过滤。
  */
 export function buildInsights(rows: LedgerEntry[]): SpendingInsights {
   // 调用方传支出侧行；这里再按统一口径剔除已抵消/已去重行，避免遗漏直接调用。
-  rows = rows.filter(r => isCounted(r) && (r.direction === 'expense' || r.direction === 'refund'))
+  rows = rows.filter(r => isCounted(r) && (r.direction === 'expense' || isRefundEntry(r)))
   const weekdayAmt = new Map<string, number>()
   const weekdayCnt = new Map<string, number>()
   const hourAmt = new Map<number, number>()
@@ -97,9 +97,9 @@ export function buildInsights(rows: LedgerEntry[]): SpendingInsights {
   for (const r of rows) {
     const d = parseDate(r.occurred_at)
     if (!d) continue
-    const isRefund = r.direction === 'refund'
+    const isRefund = isRefundEntry(r)
     // 退款以负数冲减金额，但不算消费笔数、不记活跃天
-    const amt = isRefund ? -Math.abs(Number(r.amount) || 0) : (Number(r.amount) || 0)
+    const amt = signedAmount(r)
     total += amt
     if (!isRefund) expenseCount++
 

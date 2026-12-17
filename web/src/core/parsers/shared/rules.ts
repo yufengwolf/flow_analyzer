@@ -11,10 +11,18 @@ export function normalize(v: any): string {
 }
 
 export function mapDirection(raw: string): ParsedRow['direction'] {
-  if (raw === '支出') return 'expense'
   if (raw === '收入') return 'income'
-  if (raw === '不计收支' || raw === '/' || raw === '转账') return 'transfer'
+  if (raw === '不计收支' || raw === '/' || raw === '转账') return 'neutral'
   return 'expense'
+}
+
+/** 退款行的资金流向始终是「钱进来」；退款角色由 raw_json.__refund_role 标记。 */
+export const REFUND_ROLE = 'refund'
+export function markRefundRole(raw: Record<string, unknown>): Record<string, unknown> {
+  return { ...raw, __refund_role: REFUND_ROLE }
+}
+export function isRefundRole(raw: Record<string, unknown>): boolean {
+  return raw.__refund_role === REFUND_ROLE
 }
 
 export interface RefundSnapshot {
@@ -87,9 +95,9 @@ export function isZeroAmount(amount: number | string): boolean {
   return Math.abs(Number(amount) || 0) < 0.005
 }
 
-export function shouldIgnore(status: string, direction: string, amount: number): boolean {
+/** 是否因交易状态无效而不计入。方向类不计收支（neutral）由 direction 本身表达，不在这里重复。 */
+export function shouldIgnore(status: string, amount: number): boolean {
   if (isZeroAmount(amount)) return true
-  if (direction === 'transfer' || direction === 'unknown') return true
   return /交易关闭|对方已退还|已全额退款|已关闭/.test(status)
 }
 

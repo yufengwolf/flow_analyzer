@@ -80,7 +80,7 @@ function signedDirection(entry: LedgerEntry, raw: Record<string, unknown>): 'inc
     if (m) return m[1] === '-' ? 'expense' : 'income'
   }
   if (entry.direction === 'income') return 'income'
-  if (entry.direction === 'expense' || entry.direction === 'refund') return 'expense'
+  if (entry.direction === 'expense') return 'expense'
   return null
 }
 
@@ -157,7 +157,7 @@ export async function reconcileInternalTransfers(): Promise<InternalTransferResu
     const originalCounterparty = String(best.counterparty || '')
     const originalRawCounterparty = String(otherRaw['对方户名'] ?? '')
     const counterpartyChanged = originalCounterparty !== familyName
-    const directionChanged = best.direction !== 'ignore'
+    const directionChanged = best.category !== 'ignore'
     const otherBefore = {
       direction: best.direction, category: best.category, subcategory: best.subcategory,
       counterparty: originalCounterparty,
@@ -186,7 +186,7 @@ export async function reconcileInternalTransfers(): Promise<InternalTransferResu
       ...commonMeta,
       partnerId: best.id,
       counterpartyChanged: false,
-      directionChanged: familyEntry.direction !== 'ignore',
+      directionChanged: familyEntry.category !== 'ignore',
       original: {
         direction: familyEntry.direction,
         category: familyEntry.category,
@@ -217,10 +217,11 @@ export async function reconcileInternalTransfers(): Promise<InternalTransferResu
       { row: best, before: otherBefore, partnerId: familyEntry.id },
     ]
     for (const { row, before, partnerId } of targets) {
-      if (row.direction !== 'ignore') result.ignored++
+      if (before.category !== 'ignore') result.ignored++
+      // 方向是账单事实，内部转账只改分类 + 元数据；isCounted() 靠 __internal_transfer 排除
       db.run(
-        'UPDATE ledger_entries SET direction=?, category=?, subcategory=?, counterparty=?, raw_json=? WHERE id=?',
-        ['ignore', 'ignore', '', row.counterparty, row.raw_json, row.id],
+        'UPDATE ledger_entries SET category=?, subcategory=?, counterparty=?, raw_json=? WHERE id=?',
+        ['ignore', '', row.counterparty, row.raw_json, row.id],
       )
       logChange(db, {
         action: 'internal_transfer',
@@ -230,7 +231,7 @@ export async function reconcileInternalTransfers(): Promise<InternalTransferResu
           subcategory: before.subcategory,
         },
         after: {
-          direction: 'ignore', amount: Number(row.amount), category: 'ignore',
+          direction: row.direction, amount: Number(row.amount), category: 'ignore',
           subcategory: '',
         },
         reason,
@@ -264,15 +265,16 @@ export async function restoreInternalTransfer(id: number): Promise<boolean> {
   if (o.rawCounterparty) raw['对方户名'] = o.rawCounterparty
   else delete raw['对方户名']
   raw.__internal_transfer = { ...meta, restored: true }
+  // 方向从未被内部转账改写，撤销只恢复分类与对方
   db.run(
-    'UPDATE ledger_entries SET direction=?, category=?, subcategory=?, counterparty=?, raw_json=? WHERE id=?',
-    [o.direction, o.category, o.subcategory, o.counterparty, JSON.stringify(raw), id],
+    'UPDATE ledger_entries SET category=?, subcategory=?, counterparty=?, raw_json=? WHERE id=?',
+    [o.category, o.subcategory, o.counterparty, JSON.stringify(raw), id],
   )
   logChange(db, {
     action: 'internal_transfer_restore',
     entry: row,
     before: { direction: row.direction, amount: Number(row.amount), category: row.category, subcategory: row.subcategory },
-    after: { direction: o.direction, amount: Number(row.amount), category: o.category, subcategory: o.subcategory },
+    after: { direction: row.direction, amount: Number(row.amount), category: o.category, subcategory: o.subcategory },
     reason: '撤销内部转账配对，恢复银行原始对方户名与方向',
     detail: JSON.stringify({ rowId: id, partnerId: meta.partnerId, counterpartyBefore: row.counterparty, counterpartyAfter: o.counterparty }),
   })

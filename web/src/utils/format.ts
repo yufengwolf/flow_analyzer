@@ -14,13 +14,12 @@ export function formatDate(s: string): string {
   return s?.slice(0, 10) ?? ''
 }
 
+/** 三大类资金方向：收入 / 支出 / 不计收支（退款与去重等角色见流水页备注标记） */
 export function formatDirection(d: string): string {
   switch (d) {
     case 'expense': return '支出'
     case 'income': return '收入'
-    case 'transfer': return '转账'
-    case 'refund': return '退款'
-    case 'ignore': return '忽略'
+    case 'neutral': return '不计收支'
     default: return d
   }
 }
@@ -29,9 +28,7 @@ export function directionColor(d: string): string {
   switch (d) {
     case 'expense': return 'text-accent2'
     case 'income': return 'text-accent'
-    case 'transfer': return 'text-blue'
-    case 'refund': return 'text-accent'
-    case 'ignore': return 'text-muted'
+    case 'neutral': return 'text-muted'
     default: return 'text-ink'
   }
 }

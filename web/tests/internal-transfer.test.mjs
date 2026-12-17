@@ -58,7 +58,7 @@ try {
 
   const rows = [
     row(1, '2025-03-30 13:41:07', 50000, 'expense', '银联转账（云闪付）', '-50,000.00'),
-    row(2, '2025-03-30 13:41:08', 50000, 'ignore', '沈许燕', '+50,000.00'),
+    row(2, '2025-03-30 13:41:08', 50000, 'income', '沈许燕', '+50,000.00'),
     row(3, '2025-03-30 17:11:28', 9.38, 'expense', '银联转账（云闪付）', '-9.38'),
   ]
   globalThis.__IT_CHANGES__ = []
@@ -70,10 +70,11 @@ try {
       return []
     },
     run(sql, params = []) {
-      if (!String(sql).includes('UPDATE ledger_entries SET direction')) return
-      const r = rows.find(x => x.id === params[5])
+      if (!String(sql).includes('UPDATE ledger_entries SET category')) return
+      const r = rows.find(x => x.id === params[4])
       if (!r) return
-      ;[r.direction, r.category, r.subcategory, r.counterparty, r.raw_json] = params
+      // 新模型：内部转账不改方向，只改 category / subcategory / counterparty / raw_json
+      ;[r.category, r.subcategory, r.counterparty, r.raw_json] = params
     },
     async save() {},
   }
@@ -81,9 +82,13 @@ try {
   const first = await reconcileInternalTransfers()
   assert.equal(first.matched, 1, '50,000 的互补流水应配成一对')
   assert.equal(first.normalized, 1, '渠道型对方户名应归一一次')
-  assert.equal(rows[0].direction, 'ignore', '非白名单一侧应改为忽略')
+  assert.equal(rows[0].direction, 'expense', '非白名单一侧方向保持账单原值')
+  assert.equal(rows[0].category, 'ignore', '非白名单一侧分类改为 ignore')
+  assert.equal(JSON.parse(rows[0].raw_json).__internal_transfer?.applied, true, '非白名单一侧写入内部转账元数据')
   assert.equal(rows[0].counterparty, '沈许燕', '对方户名应改为白名单账户')
-  assert.equal(rows[1].direction, 'ignore', '白名单一侧保持忽略')
+  assert.equal(rows[1].direction, 'income', '白名单一侧方向保持账单原值')
+  assert.equal(rows[1].category, 'ignore', '白名单一侧分类改为 ignore')
+  assert.equal(JSON.parse(rows[1].raw_json).__internal_transfer?.applied, true, '白名单一侧写入内部转账元数据')
   assert.equal(rows[1].counterparty, '沈许燕')
   assert.equal(rows[2].counterparty, '银联转账（云闪付）', '小额云闪付消费不能被误归一')
   assert.equal(rows[2].direction, 'expense', '小额云闪付消费方向不能变')
@@ -93,9 +98,11 @@ try {
   assert.equal(second.matched, 0, '重复执行不能二次配对')
 
   assert.equal(await restoreInternalTransfer(1), true, '归一应可撤销')
-  assert.equal(rows[0].direction, 'expense', '撤销后恢复原方向')
+  assert.equal(rows[0].direction, 'expense', '撤销后方向保持账单原值')
+  assert.equal(rows[0].category, '其他', '撤销后分类恢复')
   assert.equal(rows[0].counterparty, '银联转账（云闪付）', '撤销后恢复原对方户名')
   assert.equal(JSON.parse(rows[0].raw_json)['对方户名'], '银联转账（云闪付）', '撤销后恢复原始 raw 字段')
+  assert.equal(JSON.parse(rows[0].raw_json).__internal_transfer?.restored, true, '撤销写入 restored 标记')
 
   const third = await reconcileInternalTransfers()
   assert.equal(third.matched, 0, '撤销过的行不能被自动重新配对')

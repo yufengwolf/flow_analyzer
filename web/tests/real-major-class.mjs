@@ -146,7 +146,8 @@ try {
 c=sqlite3.connect(sys.argv[1])
 rows=c.execute('select direction,category,amount from ledger_entries').fetchall()
 inc=collections.Counter(cat for d,cat,a in rows if d=='income')
-exp=collections.Counter(cat for d,cat,a in rows if d in ('expense','refund'))
+# 新 direction 三值模型：退款行是 income + __refund_role，支出侧只统计 expense
+exp=collections.Counter(cat for d,cat,a in rows if d == 'expense')
 out={
  'total':len(rows),
  'amount_total':round(sum(float(a or 0) for d,cat,a in rows),2),

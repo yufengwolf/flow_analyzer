@@ -95,7 +95,7 @@ assert.equal(AMOUNT_TOLERANCE_CENTS, 500, '红包金额容差应为 500 分')
 {
   const rows = [
     row(20, '2026-10-03 13:22:16', 21.98, 'expense', 'alipay', { '收/付款方式': '工商银行储蓄卡(1249)' }),
-    row(21, '2026-10-03 13:29:04', 21.98, 'ignore', 'alipay', { '收/付款方式': '工商银行储蓄卡(1249)', '交易状态': '退款成功' }),
+    row(21, '2026-10-03 13:29:04', 21.98, 'income', 'alipay', { '收/付款方式': '工商银行储蓄卡(1249)', '交易状态': '退款成功', '__refund_role': 'refund' }),
     row(22, '2026-10-03 13:29:05', 21.98, 'income', 'icbc', { '摘要': '退款', '__funding_source': { bank: 'icbc', tail: '1249' } }),
   ]
   globalThis.__ROWS__ = rows
@@ -142,7 +142,10 @@ assert.equal(AMOUNT_TOLERANCE_CENTS, 500, '红包金额容差应为 500 分')
   assert.deepEqual(m.mergedPlatformIds, [40, 41], '应命中两条平台明细')
   assert.equal(m.fundingKey, 'icbc:1249', '合并匹配也应记录卡尾号强锚点')
   assert.equal(m.diffSeconds, 5)
-  assert.equal(rows.find(r => r.id === 42).direction, 'ignore')
+  const deduped42 = rows.find(r => r.id === 42)
+  assert.equal(deduped42.direction, 'expense', '去重不改方向，保持账单原值 expense')
+  assert.equal(deduped42.category, 'ignore', '去重只把分类改为 ignore')
+  assert.equal(metaOf(rows, 42).applied, true, 'raw_json 写入 __cross_dedup.applied')
 }
 
 // ===== 用例 6：合并扣款绝不能跨金额或跨卡尾号凑数 =====
@@ -166,7 +169,7 @@ assert.equal(AMOUNT_TOLERANCE_CENTS, 500, '红包金额容差应为 500 分')
 // 平台行 amount 被改成净额（如部分退款后），但 raw 金额仍是原值；银行扣款对应原值之和。
 {
   const rows = [
-    row(60, '2026-05-03 20:15:38', 100.00, 'ignore', 'alipay', { '收/支': '支出', '金额': '278.82', '收/付款方式': '工商银行储蓄卡(1249)' }),
+    row(60, '2026-05-03 20:15:38', 100.00, 'expense', 'alipay', { '收/支': '支出', '金额': '278.82', '收/付款方式': '工商银行储蓄卡(1249)' }),
     row(61, '2026-05-03 20:15:38', 228.50, 'expense', 'alipay', { '收/支': '支出', '金额': '228.50', '收/付款方式': '工商银行储蓄卡(1249)' }),
     row(62, '2026-05-03 20:15:43', 507.32, 'expense', 'icbc', { '摘要': '消费', '__funding_source': { bank: 'icbc', tail: '1249' } }),
   ]

@@ -2,7 +2,7 @@
 // 逐页分组：多页行 y 相同，合并会拼出跨页假行导致漏单。
 import type { Adapter, ParseOutcome, ParsedRow, PdfTextItem } from '../types'
 import { computeFingerprint } from '../shared/fingerprint'
-import { checkBalanceChain, isBankRefund, isRefundRow, shouldIgnore } from '../shared/rules'
+import { checkBalanceChain, isBankRefund, isRefundRow, markRefundRole, shouldIgnore } from '../shared/rules'
 import { parseFundingFromAccount } from '../../funding'
 
 type RawRow = Record<string, string>
@@ -92,9 +92,10 @@ function toParsedRow(raw: RawRow, meta: PdfMeta): ParsedRow | null {
   const status = raw.summary || ''
   const description = (raw.remark || '').replace(/^[A-Z]{2}\d+[A-Za-z0-9]*/, '') || status
   const counterparty = raw.counterparty === '--' ? '' : raw.counterparty || ''
-  const finalDirection = isRefundRow(status, description, status, amount) || isBankRefund(status, amount)
-    ? 'refund'
-    : shouldIgnore(status, direction, amount) ? 'ignore' : direction
+  // 方向只表达资金流向；退款行是钱进来 → income，角色写元数据
+  const isRefund = isRefundRow(status, description, status, amount) || isBankRefund(status, amount)
+  const finalDirection: ParsedRow['direction'] = isRefund ? 'income' : direction
+  const ignored = shouldIgnore(status, amount)
 
   const rawJson: Record<string, unknown> = {
     '交易日期': raw.date || '',
@@ -112,6 +113,8 @@ function toParsedRow(raw: RawRow, meta: PdfMeta): ParsedRow | null {
   }
   const funding = parseFundingFromAccount(meta.account, 'abc')
   if (funding) rawJson.__funding_source = funding
+  if (isRefund) Object.assign(rawJson, markRefundRole(rawJson))
+  if (ignored) rawJson.__not_counted = 'status'
   const scope = `${meta.holder}|${meta.account}`
   rawJson.__account_scope = scope
 
@@ -128,7 +131,7 @@ function toParsedRow(raw: RawRow, meta: PdfMeta): ParsedRow | null {
 
   return {
     occurred_at: occurredAt, amount, direction: finalDirection, source: 'abc',
-    counterparty, description, raw_category: status, category: '', subcategory: '',
+    counterparty, description, raw_category: status, category: ignored ? 'ignore' : '', subcategory: '',
     payment_method: raw.channel || '', status, order_id: raw.log || '',
     funding_source: funding, raw_json: rawJson, fingerprint: () => fp,
   }

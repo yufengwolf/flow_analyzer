@@ -3,8 +3,6 @@
 // 分类唯一来源：数据库里的关键词 + seeds/keywords.json（平台原分类已并入关键词）
 
 import type { ParsedRow } from './parsers/detect'
-import { shouldIgnore, isBankRefund, isRefundRow } from './parsers/shared/rules'
-import { isBankSource } from './parsers/registry'
 import { loadSeeds } from './taxonomy'
 import { FALLBACK_PRIMARY, RESERVED_SECONDARY, UNCATEGORIZED } from './constants'
 import { getDB } from './storage'
@@ -127,10 +125,12 @@ function betterHit(a: KeywordHit, b: KeywordHit | null): KeywordHit {
 }
 
 /** 在指定层级里找最长命中词；weak=false 强关键词，weak=true 兜底词 */
-function findBestHit(text: string, rules: Rules, weak: boolean): KeywordHit | null {
+function findBestHit(text: string, rules: Rules, weak: boolean, major: MajorClass): KeywordHit | null {
   let best: KeywordHit | null = null
   for (const k of rules.keywords) {
     if (k.weak !== weak) continue
+    // A2：候选词先按大类过滤，收入行不扫支出词，支出行不扫收入词
+    if (!matchesMajor(primaryOf(k.path), major)) continue
     if (!k.word || rules.channels.has(k.word)) continue
     if (!text.includes(k.word)) continue
     const hit: KeywordHit = {
@@ -158,13 +158,14 @@ function findBestHit(text: string, rules: Rules, weak: boolean): KeywordHit | nu
 function pickTaxonomy(
   text: string,
   rules: Rules,
+  major: MajorClass,
 ): { primary: string; secondary: string; hit: boolean } {
   const valid = (primary: string, secondary: string) => {
     if (!primary || !rules.categories.has(primary)) return { ...fallback(rules), hit: false }
     return { primary, secondary: secondary || RESERVED_SECONDARY, hit: true }
   }
 
-  const best = findBestHit(text, rules, false) ?? findBestHit(text, rules, true)
+  const best = findBestHit(text, rules, false, major) ?? findBestHit(text, rules, true, major)
   if (best) {
     const idx = best.path.indexOf('/')
     if (idx >= 0) return valid(best.path.slice(0, idx), best.path.slice(idx + 1))
@@ -181,36 +182,19 @@ function fallback(rules: Rules): { primary: string; secondary: string } {
   return { primary: UNCATEGORIZED, secondary: '' }
 }
 
-// ===== 大类闸门（ARCHITECTURE.md §5.2 A1）=====
-// 只新增派生函数，不改 direction 枚举、不改入库流程、不改 isCounted()。
-// 资金流向 refund 是支出冲减，与 analytics/counting 的支出侧保持一致，归 EXPENSE。
+// ===== 大类闸门（ARCHITECTURE.md §5.2）=====
+// direction 三值即资金流向；是否计入、退款角色见 counting.ts。分类层只读大类，不改方向。
 export type Flow = 'income' | 'expense' | 'neutral'
 export type MajorClass = 'INCOME' | 'EXPENSE' | 'IGNORE'
 
 type FlowInput = Pick<ParsedRow, 'direction' | 'amount' | 'raw_json'>
 
-/** 资金流向三大类：收入 / 支出（含退款冲减）/ 不计收支 */
+/** 资金流向三大类。退款行方向是 income，但作为支出冲减归 EXPENSE 侧选词。 */
 export function flowOf(row: FlowInput): Flow {
-  const direction = row.direction
-  if (direction === 'income') return 'income'
-  if (direction === 'expense' || direction === 'refund') return 'expense'
-
   const raw = (row.raw_json || {}) as Record<string, unknown>
-  // 平台账单自带的「已全额退款」永远是不计收支，不能被对账元数据翻转
-  const snapshot = raw.__refund_snapshot as { kind?: string } | undefined
-  if (snapshot?.kind === 'full') return 'neutral'
-  // 支付宝交易关闭 + 同单退款已凑齐：老库 direction 可能仍是 ignore，按元数据还原
-  const settled = raw.__refund_applied as {
-    applied?: boolean; offset?: boolean; closedOrder?: boolean
-    refundId?: number; targetId?: number
-  } | undefined
-  if (settled?.applied && settled.offset && settled.closedOrder) {
-    if (typeof settled.refundId === 'number') return 'expense'
-    if (typeof settled.targetId === 'number') return (Number(row.amount) || 0) > 0 ? 'income' : 'expense'
-  }
-  if (direction === 'ignore' || direction === 'transfer') return 'neutral'
-  // 历史脏 direction（如 unknown / 空）按金额符号兜底
-  return (Number(row.amount) || 0) > 0 ? 'income' : 'expense'
+  if (raw.__refund_role === 'refund') return 'expense'
+  if (row.direction === 'neutral') return 'neutral'
+  return row.direction === 'income' ? 'income' : 'expense'
 }
 
 /** 分类层唯一入口：大类定死后才允许选词 */
@@ -219,10 +203,21 @@ export function majorClassOf(row: FlowInput): MajorClass {
   return flow === 'income' ? 'INCOME' : flow === 'expense' ? 'EXPENSE' : 'IGNORE'
 }
 
-/** 一级分类是否属于该大类。当前收入侧只有「收入所得」，自定义收入类留到 A2 细化。 */
+/** A2：一级分类归哪个大类。收入所得及名称含「收入」的自定义一级都算收入侧。 */
+function isIncomePrimary(primary: string): boolean {
+  return primary === '收入所得' || primary.includes('收入')
+}
+
+function primaryOf(path: string): string {
+  const i = path.indexOf('/')
+  return i >= 0 ? path.slice(0, i) : path
+}
+
+/** 一级分类是否属于该大类。词库过滤与闸门兜底共用同一套口径。 */
 function matchesMajor(primary: string, major: MajorClass): boolean {
-  if (major === 'INCOME') return primary === '收入所得'
-  if (major === 'EXPENSE') return primary !== '收入所得'
+  const income = isIncomePrimary(primary)
+  if (major === 'INCOME') return income
+  if (major === 'EXPENSE') return !income
   return false
 }
 
@@ -245,19 +240,18 @@ export function classifyRow(row: ParsedRow, rules: Rules): ParsedRow {
     return row
   }
 
-  // 2. 白名单 → ignore（内部往来不计收支，导入时留原因；写入路径不变）
+  // 2. 白名单 → 不计收支（内部往来不计收支，导入时留原因）
   if (row.counterparty && rules.whitelist.has(row.counterparty)) {
-    row.direction = 'ignore'
+    row.direction = 'neutral'
     row.category = 'ignore'
     row.subcategory = ''
-    // 标记值 family 保留，兼容历史导入数据和处理记录筛选
     row.raw_json.__classify_ignored_by = 'family'
     return row
   }
 
-  // 3. 关键词扫描（A1 仍扫全词库；A2 才按大类限定候选词）
+  // 3. 关键词扫描（A2：候选词按大类限定，关键词表结构不变）
   const text = `${row.counterparty}_${row.description}_${row.raw_category}`
-  const pick = pickTaxonomy(text, rules)
+  const pick = pickTaxonomy(text, rules, major)
   let { primary, secondary } = pick
 
   // 4. 大类闸门兜底：未命中，或命中词跨大类（收入掉进支出类 / 退款掉进收入所得），
@@ -310,57 +304,17 @@ export interface ReclassifyResult {
   changes: ReclassifyChange[]
 }
 
-/** 从原始列重建方向 —— 等价 Python _parsed_from_entry */
+/**
+ * 重算方向：三值模型下方向是账单事实，重算不改方向、只重算分类。
+ * 人工标记（neutral/expense/income）为最高优先；其余沿用库内 direction。
+ */
 function rebuildDirection(entry: LedgerEntry, raw: Record<string, unknown>): ParsedRow['direction'] {
-  // 人工标记最高优先：重新应用规则不能撤销用户对特定账单的处理
-  const manual = (raw as any).__manual_mark as { direction?: string } | undefined
+  const manual = raw.__manual_mark as { direction?: string } | undefined
   if (manual && typeof manual === 'object') {
     const d = String(manual.direction || '')
-    if (d === 'ignore' || d === 'transfer' || d === 'expense' || d === 'income' || d === 'refund') {
-      return d as ParsedRow['direction']
-    }
+    if (d === 'neutral' || d === 'expense' || d === 'income') return d
   }
-  // 平台快照行「已全额退款」：金额保留供追溯、方向固定 ignore（账单原本就是不计收支），
-  // 不受退款对账模型调整影响。
-  const snapshot = (raw as any).__refund_snapshot as { kind?: string } | undefined
-  if (snapshot && typeof snapshot === 'object' && snapshot.kind === 'full') return 'ignore'
-
-  // 支付宝「交易关闭 + 同单退款凑齐」已被对账还原为真实资金流向：
-  // 原支出 expense、退款行 refund/income，重算规则不能按状态把它打回 ignore。
-  const settled = (raw as any).__refund_applied as { applied?: boolean; offset?: boolean; closedOrder?: boolean; refundId?: number; targetId?: number } | undefined
-  if (settled?.applied && settled.offset && settled.closedOrder) {
-    if (typeof settled.refundId === 'number') return 'expense'
-    if (typeof settled.targetId === 'number') return entry.direction === 'income' ? 'income' : 'refund'
-  }
-
-  // 退款对账只表达「是否计入」（counting.ts 读元数据判定），不再改写 direction。
-  // 退款行按下面的状态规则自然判成 refund，原支出保持 expense，
-  // 这样流水页金额列能按一正一负分到收入 / 支出两侧。
-
-  const status = String(raw['交易状态'] ?? raw['当前状态'] ?? entry.status ?? '')
-  const summary = String(raw['摘要'] ?? raw['交易摘要'] ?? '')
-  const description = String(raw['商品说明'] ?? entry.description ?? '')
-  const rawCategory = String(raw['交易分类'] ?? entry.raw_category ?? '')
-  // 退款行（含历史老数据）：平台「退款成功」或银行摘要「退款」，直接判为 refund，不被 shouldIgnore 吞掉
-  const amt = Number(entry.amount) || 0
-  if (isRefundRow(status, description, rawCategory, amt)
-    || (isBankSource(entry.source) && isBankRefund(summary || status, amt))) return 'refund'
-
-  const rawDir = String(raw['收/支'] ?? '')
-  let direction: string
-  if (rawDir === '支出') direction = 'expense'
-  else if (rawDir === '收入') direction = 'income'
-  else if (rawDir === '不计收支' || rawDir === '/' || rawDir === '转账') direction = 'transfer'
-  else direction = 'unknown'
-
-  if (direction === 'unknown') {
-    // 原始列缺失时退回库里已有方向；原先是忽略/转账的无法判定，按支出处理
-    direction = entry.direction === 'ignore' || entry.direction === 'transfer'
-      ? 'expense'
-      : (entry.direction || 'expense')
-  }
-  if (shouldIgnore(status, direction, Number(entry.amount) || 0)) return 'ignore'
-  return direction as ParsedRow['direction']
+  return entry.direction === 'income' || entry.direction === 'neutral' ? entry.direction : 'expense'
 }
 
 /**
@@ -416,18 +370,20 @@ export async function reclassifyAll(): Promise<ReclassifyResult> {
       [newCat, newSub, newDir, entry.id],
     )
     const inWhitelist = rules.whitelist.has(entry.counterparty || '')
+    const nowIgnored = newCat === 'ignore'
+    const wasIgnored = oldCat === 'ignore'
     logChange(db, {
-      action: newDir === 'ignore' && inWhitelist ? 'family_ignore' : 'reclassify',
+      action: nowIgnored && inWhitelist ? 'family_ignore' : 'reclassify',
       entry,
       before: { direction: oldDir, amount: Number(entry.amount), category: oldCat, subcategory: oldSub },
       after: { direction: newDir, amount: Number(entry.amount), category: newCat, subcategory: newSub },
-      reason: inWhitelist && newDir === 'ignore'
+      reason: inWhitelist && nowIgnored
         ? '白名单命中，按规则忽略，不计入收支'
         : '按规则重新分类',
       detail: JSON.stringify({ source: 'reclassify' }),
     })
-    if (oldDir !== 'ignore' && newDir === 'ignore') newlyIgnored++
-    if (oldDir === 'ignore' && newDir !== 'ignore') restored++
+    if (!wasIgnored && nowIgnored) newlyIgnored++
+    if (wasIgnored && !nowIgnored) restored++
 
     changes.push({
       id: entry.id,

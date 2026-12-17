@@ -34,12 +34,12 @@ rows = [
  ('2025-12-20 10:00:00',  80, 'expense',  'wechat', '乙商店', '购物', '日常购物', '家人', '{}'),
  ('2026-01-05 10:00:00', 300, 'income',   'alipay', '甲公司', '工资', '收入所得', '本人', '{}'),
  ('2026-01-06 10:00:00', 150, 'expense',  'wechat', '甲商店', '购物', '日常购物', '本人', '{}'),
- ('2026-01-07 10:00:00',  50, 'transfer', 'alipay', '自家账户', '转账', '转账', '本人', '{}'),
+ ('2026-01-07 10:00:00',  50, 'neutral', 'alipay', '自家账户', '转账', '转账', '本人', '{}'),
  ('2026-02-08 10:00:00', 200, 'income',   'jd',     '乙公司', '劳务', '收入所得', '家人', '{}'),
  ('2026-02-09 10:00:00',  70, 'expense',  'jd',     '丙商店', '数码', '数码', '家人', '{}'),
  ('2026-02-10 10:00:00',  30, 'expense',  'alipay', '乙商店', '购物', '日常购物', '本人', '{}'),
- ('2026-03-01 10:00:00',   0, 'ignore',   'wechat', '零元店', '0 元', '日常购物', '本人', '{}'),
- ('2026-03-02 10:00:00',  60, 'ignore',   'alipay', '家人转账', '内部往来', 'ignore', '本人', '{"__classify_ignored_by": "family"}'),
+ ('2026-03-01 10:00:00',   0, 'neutral',  'wechat', '零元店', '0 元', '日常购物', '本人', '{}'),
+ ('2026-03-02 10:00:00',  60, 'neutral',  'alipay', '家人转账', '内部往来', 'ignore', '本人', '{"__classify_ignored_by": "family"}'),
 ]
 for i, (t, a, d, src, cp, desc, cat, owner, raw) in enumerate(rows, 1):
  c.execute('INSERT INTO ledger_entries (occurred_at,amount,direction,source,counterparty,description,category,owner,fingerprint,raw_json) VALUES (?,?,?,?,?,?,?,?,?,?)',
@@ -317,7 +317,8 @@ try {
   assert.ok(detail.rows.every(r => r.owner === '本人' || r.owner === '家人'), '明细归属人列应显示账单归属')
   assert.ok(detail.first.includes('2026-03-02'), `明细默认应按时间倒序，实际首行 ${detail.first}`)
   const sum = detail.rows.reduce((a, r) => {
-    if (r.dir.includes('转账') || r.dir.includes('忽略')) return a
+    // 新模型：不计收支(neutral)的行靠方向本身标「不计收支」，与转账/忽略行一样不计入
+    if (r.dir.includes('转账') || r.dir.includes('忽略') || r.dir.includes('不计收支')) return a
     if (r.dir.includes('收入')) a.income += r.income
     else a.expense += r.expense
     return a

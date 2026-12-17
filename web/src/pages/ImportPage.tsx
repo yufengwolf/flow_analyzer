@@ -176,8 +176,8 @@ export default function ImportPage() {
           usedOwner, row.payment_method, row.status, row.order_id, fp, batchId,
           JSON.stringify(row.raw_json),
         ])
-        // 导入时就被判为忽略 / 转账的行也留痕，避免「为什么这笔没算进报表」无从回溯
-        if (row.direction === 'ignore' || row.direction === 'transfer') {
+        // 导入时就不计入收支的行留痕（neutral 方向 或 category=ignore），避免「为什么没算进报表」无从回溯
+        if (row.direction === 'neutral' || row.category === 'ignore') {
           const byWhitelist = row.raw_json.__classify_ignored_by === 'family'
           logChange(db, {
             action: byWhitelist ? 'family_ignore' : 'reclassify',
@@ -189,7 +189,7 @@ export default function ImportPage() {
             after: { direction: row.direction, amount: row.amount, category: row.category, subcategory: row.subcategory },
             reason: byWhitelist
               ? '白名单命中，按规则忽略，不计入收支'
-              : row.direction === 'ignore' ? '导入时按交易状态忽略，不计入收支' : '导入时按规则标记为转账',
+              : row.direction === 'neutral' ? '导入时账单标记为不计收支/转账' : '导入时按交易状态忽略，不计入收支',
             detail: JSON.stringify({ source: 'import', batchId, filename: f.label }),
           })
         }

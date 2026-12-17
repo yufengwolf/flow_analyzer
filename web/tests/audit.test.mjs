@@ -128,14 +128,14 @@ try {
   globalThis.__ROWS__ = [row(1, 300), row(2, 200, 'income', '收入所得')]
   globalThis.__LOGS__ = []
 
-  const marked = await markEntry(1, 'ignore', '测试手动忽略')
+  const marked = await markEntry(1, 'neutral', '测试手动忽略')
   assert.equal(marked.action, 'manual_ignore')
   assert.equal(marked.direction_before, 'expense')
-  assert.equal(marked.direction_after, 'ignore')
-  assert.equal(globalThis.__ROWS__[0].direction, 'ignore')
+  assert.equal(marked.direction_after, 'neutral')
+  assert.equal(globalThis.__ROWS__[0].direction, 'neutral')
   assert.equal(globalThis.__ROWS__[0].category, 'ignore')
   const mark = JSON.parse(globalThis.__ROWS__[0].raw_json).__manual_mark
-  assert.equal(mark.direction, 'ignore')
+  assert.equal(mark.direction, 'neutral')
   assert.equal(mark.reason, '测试手动忽略')
 
   const listed = await listChanges({ action: 'manual_ignore' })
@@ -155,7 +155,7 @@ try {
   assert.equal(JSON.parse(globalThis.__ROWS__[0].raw_json).__manual_mark, undefined)
   assert.equal(globalThis.__LOGS__.length, 2)
   assert.equal(globalThis.__LOGS__[1].action, 'manual_restore')
-  assert.equal(globalThis.__LOGS__[1].direction_before, 'ignore')
+  assert.equal(globalThis.__LOGS__[1].direction_before, 'neutral')
   assert.equal(globalThis.__LOGS__[1].direction_after, 'expense')
 
   // 本来就是 income → income：不算人工处理，不写台账
@@ -167,7 +167,7 @@ try {
   globalThis.__LOGS__.push({
     id: 3, created_at: '2026-03-05 12:00:00', action: 'manual_ignore', entry_id: 99,
     counterparty: '幽灵商家', occurred_at: '2026-03-05 10:00:00', amount: 10,
-    direction_before: 'ignore', direction_after: 'ignore',
+    direction_before: 'neutral', direction_after: 'neutral',
     amount_before: 10, amount_after: 10,
     category_before: 'ignore', category_after: 'ignore',
     subcategory_before: '', subcategory_after: '', reason: '老数据', detail: '',
@@ -176,7 +176,7 @@ try {
   assert.equal((await countActions()).get('manual_ignore'), 1, '统计卡也不应计入无变化记录')
   assert.equal((await listChangeGroups({})).total, 1, '无变化记录不应生成分组')
 
-  assert.equal(await markEntry(999, 'ignore'), null, '不存在的流水不应写台账')
+  assert.equal(await markEntry(999, 'neutral'), null, '不存在的流水不应写台账')
   assert.equal(globalThis.__LOGS__.length, 3)
 
   console.log('Audit log tests passed: manual mark / restore / no-op skip / counterparty grouping')

@@ -20,10 +20,14 @@ const rules = {
     { path: '居住缴费/房租', word: '房租', origin: 'system', weak: false, primarySort: 4, secondarySort: 0, keywordSort: 0, id: 4 },
     // 模拟真实库中的问题词：支出行被收入词库「退款」吞掉
     { path: '收入所得/未分类', word: '退款', origin: 'system', weak: false, primarySort: 0, secondarySort: 0, keywordSort: 0, id: 5 },
+    // 自定义收入一级（名称含「收入」）+ 弱兜底词，验证 A2 词库按大类过滤
+    { path: '兼职收入/未分类', word: '兼职', origin: 'system', weak: false, primarySort: 1, secondarySort: 0, keywordSort: 0, id: 6 },
+    { path: '收入所得/未分类', word: '福利', origin: 'system', weak: true, primarySort: 0, secondarySort: 0, keywordSort: 0, id: 7 },
+    { path: '日常购物/未分类', word: '杂项', origin: 'system', weak: true, primarySort: 5, secondarySort: 0, keywordSort: 0, id: 8 },
   ],
   whitelist: new Set(['妈妈']),
   channels: new Set(),
-  categories: new Set(['收入所得', '日常购物', '人情往来', '居住缴费', '其他']),
+  categories: new Set(['收入所得', '兼职收入', '日常购物', '人情往来', '居住缴费', '其他']),
 }
 
 const mkRow = (over = {}) => ({
@@ -46,25 +50,19 @@ try {
   })
   const { flowOf, majorClassOf, classifyRow } = require(out)
 
-  // ===== flowOf：三大类 + 元数据还原 =====
+  // ===== flowOf：三值方向 + 退款角色（不再读对账元数据） =====
   assert.equal(flowOf(mkRow({ direction: 'income' })), 'income')
   assert.equal(flowOf(mkRow({ direction: 'expense' })), 'expense')
-  assert.equal(flowOf(mkRow({ direction: 'refund' })), 'expense', '退款是支出冲减，归支出侧')
-  assert.equal(flowOf(mkRow({ direction: 'transfer' })), 'neutral')
-  assert.equal(flowOf(mkRow({ direction: 'ignore' })), 'neutral')
-  assert.equal(flowOf(mkRow({ direction: 'ignore', raw_json: { __refund_snapshot: { kind: 'full' } } })), 'neutral', '全额快照不能被对账元数据翻转')
-  assert.equal(flowOf(mkRow({
-    direction: 'ignore', raw_json: { __refund_applied: { applied: true, offset: true, closedOrder: true, refundId: 7 } },
-  })), 'expense', '老库 ignore 可按 settled 元数据还原原支出')
-  assert.equal(flowOf(mkRow({
-    direction: 'ignore', amount: 200, raw_json: { __refund_applied: { applied: true, offset: true, closedOrder: true, targetId: 7 } },
-  })), 'income', '交易关闭凑齐的退款行还原为收入方向')
-  assert.equal(flowOf(mkRow({ direction: 'unknown', amount: -50 })), 'expense', '脏 direction 按金额符号兜底')
-  assert.equal(flowOf(mkRow({ direction: 'unknown', amount: 50 })), 'income')
+  assert.equal(flowOf(mkRow({ direction: 'income', raw_json: { __refund_role: 'refund' } })), 'expense', '退款方向 income 但归支出侧选词')
+  assert.equal(flowOf(mkRow({ direction: 'neutral' })), 'neutral')
+  assert.equal(flowOf(mkRow({ direction: 'neutral', raw_json: { __refund_snapshot: { kind: 'full' } } })), 'neutral', '旧 ignore/transfer 语义统一为 neutral，全额快照等元数据不再影响方向')
+  assert.equal(flowOf(mkRow({ direction: 'income', raw_json: { __refund_applied: { applied: true, offset: true } } })), 'income', '不再按旧 settled 对账元数据还原方向')
+  assert.equal(flowOf(mkRow({ direction: 'unknown', amount: -50 })), 'expense', '脏 direction 一律归支出，不再按金额符号兜底')
+  assert.equal(flowOf(mkRow({ direction: 'unknown', amount: 50 })), 'expense', '脏 direction 不受金额符号影响')
 
   assert.equal(majorClassOf(mkRow({ direction: 'income' })), 'INCOME')
-  assert.equal(majorClassOf(mkRow({ direction: 'refund' })), 'EXPENSE')
-  assert.equal(majorClassOf(mkRow({ direction: 'ignore' })), 'IGNORE')
+  assert.equal(majorClassOf(mkRow({ direction: 'income', raw_json: { __refund_role: 'refund' } })), 'EXPENSE')
+  assert.equal(majorClassOf(mkRow({ direction: 'neutral' })), 'IGNORE')
 
   // ===== classifyRow：大类闸门 =====
   const classified = (over) => classifyRow(mkRow(over), rules)
@@ -81,17 +79,25 @@ try {
   assert.equal(classified({ direction: 'expense', description: '房租' }).category, '居住缴费', '正常支出分类保持不变')
   assert.equal(classified({ direction: 'expense', description: '无关键词' }).category, '日常购物')
   assert.equal(classified({ direction: 'expense', description: '退款' }).category, '日常购物', '支出不能被收入词库吞掉')
-  assert.equal(classified({ direction: 'refund', description: '退款' }).category, '日常购物', '退款是支出冲减，不落收入所得')
+  assert.equal(classified({ direction: 'income', raw_json: { __refund_role: 'refund' }, description: '退款' }).category, '日常购物', '退款方向 income 但归支出侧，不落收入所得')
 
-  // 不计收支不参与分类，且 direction 写入路径保持不变（A1 不动枚举）
-  const ignored = classified({ direction: 'ignore', description: '红包' })
+  // ===== A2：词库按大类限定（收入行不扫支出词，支出行不扫收入词）=====
+  assert.equal(classified({ direction: 'income', description: '兼职' }).category, '兼职收入', '自定义收入一级可被收入行命中')
+  assert.equal(classified({ direction: 'expense', description: '兼职' }).category, '日常购物', '支出行不得命中收入词')
+  assert.equal(classified({ direction: 'expense', description: '兼职_房租' }).category, '居住缴费', '收入词被过滤后仍应命中支出词')
+  assert.equal(classified({ direction: 'income', description: '福利' }).category, '收入所得', '弱兜底词同样按大类限定')
+  assert.equal(classified({ direction: 'expense', description: '福利' }).category, '日常购物', '支出行不扫收入弱兜底词')
+  assert.equal(classified({ direction: 'expense', description: '杂项' }).category, '日常购物')
+
+  // 不计收支统一写 neutral，不参与分类；白名单命中也写 neutral
+  const ignored = classified({ direction: 'neutral', description: '红包' })
   assert.equal(ignored.category, 'ignore')
-  assert.equal(ignored.direction, 'ignore')
+  assert.equal(ignored.direction, 'neutral')
   assert.equal(ignored.raw_json.__classify_ignored_by, 'status')
-  const transfer = classified({ direction: 'transfer', description: '红包' })
+  const transfer = classified({ direction: 'neutral', description: '转账' })
   assert.equal(transfer.category, 'ignore')
-  assert.equal(transfer.direction, 'transfer', 'transfer 写入值未改')
-  assert.equal(classified({ direction: 'expense', counterparty: '妈妈', description: '红包' }).direction, 'ignore', '白名单写入路径保持')
+  assert.equal(transfer.direction, 'neutral', '内部往来统一写 neutral')
+  assert.equal(classified({ direction: 'expense', counterparty: '妈妈', description: '红包' }).direction, 'neutral', '白名单命中写 neutral')
   assert.equal(classified({ direction: 'expense', counterparty: '妈妈', description: '红包' }).raw_json.__classify_ignored_by, 'family')
 
   // 分类不能改金额（验收用）

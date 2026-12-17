@@ -60,16 +60,16 @@ funding_rows = [
  (13,'2026-09-03 10:00:02',50.00,'expense','wechat','零钱测试','日常购物',None,{}),
  # 用户实测：支付宝「不计收支」理财买入 + 买入退款（带银行卡标记），对应工行支出扣款 + 退款入账。
  # 平台时间故意不补零（2026-4-25），银行尾号与支付宝绑卡尾号不同 → 只能靠平台名+金额+时间窗命中。
- (20,'2026-4-25 17:30:00',19993.0,'ignore','alipay','蚂蚁财富','投资理财',{'bank':'icbc','bankLabel':'工商银行','tail':'1249'},{'交易状态':'交易成功','交易订单号':'ALI-BUY'}),
- (21,'2026-4-25 18:13:00',19993.0,'ignore','alipay','蚂蚁财富','退款',{'bank':'icbc','bankLabel':'工商银行','tail':'1249'},{'交易状态':'交易成功','交易订单号':'ALI-REFUND'}),
+ (20,'2026-4-25 17:30:00',19993.0,'expense','alipay','蚂蚁财富','投资理财',{'bank':'icbc','bankLabel':'工商银行','tail':'1249'},{'交易状态':'交易成功','交易订单号':'ALI-BUY'}),
+ (21,'2026-4-25 18:13:00',19993.0,'income','alipay','蚂蚁财富','退款',{'bank':'icbc','bankLabel':'工商银行','tail':'1249'},{'交易状态':'交易成功','交易订单号':'ALI-REFUND','__refund_role':'refund'}),
  (22,'2026-04-25 17:30:16',19993.0,'expense','icbc','支付宝（中国）网络技术有限公司','理财',{'bank':'icbc','bankLabel':'工商银行','tail':'1183'},{'交易摘要':'理财','对方户名':'支付宝（中国）网络技术有限公司'}),
  (23,'2026-04-25 18:13:23',19993.0,'income','icbc','支付宝（中国）网络技术有限公司','退款',{'bank':'icbc','bankLabel':'工商银行','tail':'1183'},{'交易摘要':'退款','对方户名':'支付宝（中国）网络技术有限公司'}),
  # 用户实测：只有银行账单、没有平台对应行时，退款应按同金额/对方/账户/时间窗冲减原支出。
  (30,'2026-05-12 10:18:39',9991.19,'income','icbc','支付宝（中国）网络技术有限公司','收入所得',None,{'摘要':'退款','__account_scope':'sxy|5555','对方户名':'支付宝（中国）网络技术有限公司'}),
  (31,'2026-05-12 10:04:03',9991.19,'expense','icbc','支付宝（中国）网络技术有限公司','日常购物',None,{'摘要':'理财','__account_scope':'sxy|5555','对方户名':'支付宝（中国）网络技术有限公司'}),
  # 用户实测：京东全额退款快照行必须保留原金额+备注；独立退款行忽略且说明原单保留可查
- (40,'2026-06-22 00:13:23',7499.0,'ignore','jd','京东平台商户','手机通讯',None,{'交易状态':'交易成功','金额':'7499.00(已全额退款)','__refund_snapshot':{'original':7499.0,'refunded':7499.0,'kind':'full','note':'原 ¥7499.00，已全额退款，保留原金额并忽略'}}),
- (41,'2026-06-22 00:15:55',7499.0,'ignore','jd','京东平台商户','网购',None,{'交易状态':'退款成功','金额':'7499.00'}),
+ (40,'2026-06-22 00:13:23',7499.0,'expense','jd','京东平台商户','手机通讯',None,{'交易状态':'交易成功','金额':'7499.00(已全额退款)','__refund_role':'refund','__refund_snapshot':{'original':7499.0,'refunded':7499.0,'kind':'full','note':'原 ¥7499.00，已全额退款，保留原金额并忽略'}}),
+ (41,'2026-06-22 00:15:55',7499.0,'income','jd','京东平台商户','网购',None,{'交易状态':'退款成功','金额':'7499.00','__refund_role':'refund'}),
  # 用户实测：千岛湖酒店 2778，支付宝 23:27:23 / 工行 23:31:27（差 244s）。平台侧老数据无 funding，
  # 只能靠「支付宝关键词 + 金额 + 300s 时间窗」兜底命中；银行侧尾号 1249 与平台支付方式一致。
  (50,'2026-02-07 23:27:23',2778.0,'expense','alipay','m***2','休闲旅游',None,{'交易状态':'交易成功','交易订单号':'2026020723001118821415021556'}),
@@ -206,15 +206,16 @@ print(json.dumps([[i,d,bool(json.loads(j or '{}').get('__cross_dedup',{}).get('a
   assert.equal(dirRes.status, 0, dirRes.stderr)
   const dirs = JSON.parse(dirRes.stdout)
   // id8 银行 8273 vs id9 微信 8273 → 银行去重；id10/11 尾号不同、id12/13 平台无尾号 → 都不去重
+  // 新模型：direction 只表达资金流向，被去重的行保持原方向（expense/income），靠 __cross_dedup 元数据不计入
   assert.deepEqual(dirs, [
-    [8, 'ignore', true], [9, 'expense', false],
+    [8, 'expense', true], [9, 'expense', false],
     [10, 'expense', false], [11, 'expense', false],
     [12, 'expense', false], [13, 'expense', false],
-    // 平台「不计收支」行保持原方向；工行支出与退款入账两笔都被去重。
-    [20, 'ignore', false], [21, 'ignore', false],
-    [22, 'ignore', true], [23, 'ignore', true],
-    // 千岛湖 2778：平台侧保留支出、银行侧差 244s 靠关键词去重
-    [50, 'expense', false], [51, 'ignore', true],
+    // 平台蚂蚁财富买入(支出)/退款(收入)保持原方向；工行支出与退款入账两笔都被去重（方向仍为 expense/income）。
+    [20, 'expense', false], [21, 'income', false],
+    [22, 'expense', true], [23, 'income', true],
+    // 千岛湖 2778：平台侧保留支出、银行侧差 244s 靠关键词去重（方向仍为 expense）
+    [50, 'expense', false], [51, 'expense', true],
   ], `卡尾号去重三态不符: ${JSON.stringify(dirs)}`)
 
   // 银行退款窗口配对：用户样例的两笔 9991.19 → 全额抵消，方向保留一正一负（退款 income / 原支出 expense），靠元数据不计收支
@@ -242,10 +243,12 @@ print(json.dumps([[i,d,a,json.loads(j or '{}')] for i,d,a,j in r], ensure_ascii=
   assert.equal(snapshotRes.status, 0, snapshotRes.stderr)
   const snapshotRows = JSON.parse(snapshotRes.stdout)
   assert.equal(snapshotRows.length, 2, '京东快照行与独立退款行都应保留在库里')
-  assert.equal(snapshotRows[0][1], 'ignore', '京东全额快照应被忽略')
+  assert.equal(snapshotRows[0][1], 'expense', '京东全额快照方向保持原支出(expense)，靠 __refund_snapshot 不计入')
   assert.equal(snapshotRows[0][2], 7499, '京东全额快照金额应保留原值')
   assert.equal(snapshotRows[0][3].__refund_snapshot.kind, 'full')
-  assert.equal(snapshotRows[1][1], 'refund', '京东独立退款行保留退款资金方向（流水页显示收入列）')
+  assert.equal(snapshotRows[0][3].__refund_role, 'refund', '京东全额快照带退款角色元数据')
+  assert.equal(snapshotRows[1][1], 'income', '京东独立退款行方向为 income（退款角色靠 __refund_role，流水页显示收入列）')
+  assert.equal(snapshotRows[1][3].__refund_role, 'refund', '京东独立退款行带退款角色元数据')
   assert.ok(String(snapshotRows[1][3].__refund_applied.note || '').includes('京东快照行'), '独立退款行应写明忽略原因')
 
   // 流水页：同对方聚合的平台列应显示全部平台（农业银行 / 支付宝 / 微信）

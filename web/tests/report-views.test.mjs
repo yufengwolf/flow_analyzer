@@ -10,11 +10,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
 const tmp = mkdtempSync(path.join(tmpdir(), 'flow-analyzer-reports-'))
 
-const row = (id, date, amount, direction, counterparty, owner = '本人', source = '支付宝') => ({
+const row = (id, date, amount, direction, counterparty, owner = '本人', source = '支付宝', raw_json = '{}') => ({
   id, occurred_at: date, amount, direction, counterparty, owner, source,
   description: '', raw_category: '', category: direction === 'income' ? '收入所得' : '日常购物',
   subcategory: '', payment_method: '', status: '', order_id: '', fingerprint: '',
-  import_batch_id: null, raw_json: '{}',
+  import_batch_id: null, raw_json,
 })
 
 try {
@@ -28,11 +28,11 @@ try {
   const rows = [
     row(1, '2026-01-05 10:00:00', 1000, 'income', '甲公司'),
     row(2, '2026-01-06 10:00:00', 300, 'expense', '丙商店'),
-    row(3, '2026-01-07 10:00:00', 100, 'refund', '丙商店'),
+    row(3, '2026-01-07 10:00:00', 100, 'income', '丙商店', '本人', '支付宝', '{"__refund_role":"refund"}'),
     row(4, '2026-02-05 10:00:00', 500, 'income', '甲公司'),
     row(5, '2026-02-06 10:00:00', 200, 'income', '乙公司'),
     row(6, '2026-02-07 10:00:00', 200, 'expense', '丙商店'),
-    row(7, '2026-02-08 10:00:00', 50, 'transfer', '自家账户'),
+    row(7, '2026-02-08 10:00:00', 50, 'neutral', '自家账户'),
   ]
 
   const inc = buildIncomeAnalytics(rows)
@@ -87,7 +87,7 @@ try {
   })
   const { buildReport } = require(reportsOut)
   for (const refundAmount of [100, -100]) {
-    const withRefund = rows.map(r => r.direction === 'refund' ? { ...r, amount: refundAmount } : r)
+    const withRefund = rows.map(r => (r.direction === 'income' && r.raw_json?.includes('"__refund_role":"refund"')) ? { ...r, amount: refundAmount } : r)
     const expense = buildReport(withRefund, { grain: 'month', kind: 'expense' })
     assert.equal(parseFloat(expense.total), 400, `退款金额 ${refundAmount} 时支出口径应为 400`)
   }

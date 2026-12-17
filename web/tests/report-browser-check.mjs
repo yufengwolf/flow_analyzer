@@ -30,18 +30,20 @@ CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT);
 INSERT INTO app_meta VALUES ('fingerprint_alg','fingerprint-v2');
 """)
 rows = [
- ('2026-01-05 10:00:00', 1000, 'income', '甲公司', '收入所得', '本人'),
- ('2026-01-06 10:00:00',  300, 'expense', '丙商店', '日常购物', '本人'),
- ('2026-01-07 10:00:00',  100, 'refund', '丙商店', '日常购物', '本人'),
- ('2026-02-05 10:00:00',  500, 'income', '甲公司', '收入所得', '本人'),
- ('2026-02-06 10:00:00',  200, 'income', '乙公司', '收入所得', '本人'),
- ('2026-02-07 10:00:00',  200, 'expense', '丙商店', '日常购物', '本人'),
- ('2026-02-08 10:00:00',   50, 'transfer', '自家账户', '转账', '本人'),
- ('2025-06-10 10:00:00',  999, 'expense', '去年商店', '日常购物', '本人'),
+ # t, amount, direction, counterparty, category, owner, raw_json（最后一列）
+ ('2026-01-05 10:00:00', 1000, 'income',  '甲公司', '收入所得', '本人', '{}'),
+ ('2026-01-06 10:00:00',  300, 'expense', '丙商店', '日常购物', '本人', '{}'),
+ # 退款行：direction=income + __refund_role，报表按负支出冲减（不虚增收入）
+ ('2026-01-07 10:00:00',  100, 'income',  '丙商店', '日常购物', '本人', '{"__refund_role":"refund"}'),
+ ('2026-02-05 10:00:00',  500, 'income',  '甲公司', '收入所得', '本人', '{}'),
+ ('2026-02-06 10:00:00',  200, 'income',  '乙公司', '收入所得', '本人', '{}'),
+ ('2026-02-07 10:00:00',  200, 'expense', '丙商店', '日常购物', '本人', '{}'),
+ ('2026-02-08 10:00:00',   50, 'neutral', '自家账户', '转账', '本人', '{}'),
+ ('2025-06-10 10:00:00',  999, 'expense', '去年商店', '日常购物', '本人', '{}'),
 ]
-for i, (t, a, d, cp, cat, owner) in enumerate(rows, 1):
+for i, (t, a, d, cp, cat, owner, raw) in enumerate(rows, 1):
  c.execute('INSERT INTO ledger_entries (occurred_at,amount,direction,source,counterparty,category,owner,fingerprint,raw_json) VALUES (?,?,?,?,?,?,?,?,?)',
-   (t, a, d, '支付宝', cp, cat, owner, 'fp'+str(i), '{}'))
+   (t, a, d, '支付宝', cp, cat, owner, 'fp'+str(i), raw))
 c.commit(); c.close()
 `
 const pyExe = process.env.FA_PYTHON || 'C:/Users/99432/.venv/Scripts/python.exe'

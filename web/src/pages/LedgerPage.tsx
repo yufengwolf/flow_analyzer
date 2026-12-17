@@ -35,10 +35,10 @@ function shortCounterparties(names: string | undefined): string {
   return parts.slice(0, 2).join(' / ') + (parts.length > 2 ? '…' : '')
 }
 
-// 金额落在哪一列，只由资金流向决定：退款与收入一样是「钱进来」，落收入列；
-// 支出、转账、被忽略的原单落支出列。是否计入收支是另一回事，由备注标记表达。
-function isCreditSide(d: LedgerEntry['direction']): boolean {
-  return d === 'income' || d === 'refund'
+// 金额落在哪一列由资金流向决定：收入落收入列，支出/不计收支落支出列。
+// 退款行方向是 income 且带 __refund_role，展示在收入列（灰色由 isCounted 决定）。
+function isCreditSide(r: LedgerEntry): boolean {
+  return r.direction === 'income'
 }
 
 // 不计收支的行（已抵消 / 去重 / 忽略等）金额与方向标记统一用灰色，
@@ -106,15 +106,15 @@ function getRowMark(r: LedgerEntry): RowMark | null {
   if (Math.abs(Number(r.amount) || 0) < 0.005) {
     return { kind: 'zero', text: '0 元 · 已忽略', full: '金额为零（含全额退款净额化），不计入收支', tone: 'text-muted' }
   }
-  if (r.direction === 'ignore') {
+  if (r.direction === 'neutral') {
     const by = String(raw.__classify_ignored_by || '')
     if (by === 'family') {
       return { kind: 'whitelist', text: '白名单 · 已忽略', full: '对方命中白名单，按规则忽略；保留用于对账，不计入收支', tone: 'text-amber' }
     }
+    if (raw.__not_counted === 'direction') {
+      return { kind: 'transfer-dir', text: '转账 · 不计收支', full: '原始账单标记为转账或不计收支，保留用于对账', tone: 'text-blue' }
+    }
     return { kind: 'status', text: '交易状态 · 已忽略', full: '交易关闭 / 无效订单等，保留用于对账，不计入收支', tone: 'text-muted' }
-  }
-  if (r.direction === 'transfer') {
-    return { kind: 'transfer-dir', text: '转账 · 不计收支', full: '原始账单标记为转账或不计收支，保留用于对账', tone: 'text-blue' }
   }
   return null
 }
@@ -308,13 +308,13 @@ export default function LedgerPage() {
     setExpanded(reopen.map((key, i) => ({ key: groupKey(dim, key), rows: fresh[i] })))
   }
 
-  const doMark = async (id: number, dir: 'ignore' | 'transfer' | 'expense' | 'income') => {
+  const doMark = async (id: number, dir: 'neutral' | 'expense' | 'income') => {
     await markEntry(id, dir, t('在流水页手动标记'))
     setMsg(t('已标记，可在处理记录中回溯'))
     await reloadKeepingExpanded()
   }
 
-  const doBatchMark = async (dir: 'ignore' | 'transfer') => {
+  const doBatchMark = async (dir: 'neutral') => {
     if (!selectedIds.size) return
     const reason = prompt(t('批量处理原因（可留空）'), '')
     if (reason === null) return
@@ -368,17 +368,17 @@ export default function LedgerPage() {
             </button>
           ) : (
             <>
-              {r.direction !== 'ignore' && (
-                <button className="text-amber hover:underline flex items-center gap-1" title={t('标记为忽略，不计入收支')} onClick={() => doMark(r.id, 'ignore')}>
+              {r.direction !== 'neutral' && (
+                <button className="text-amber hover:underline flex items-center gap-1" title={t('标记为忽略，不计入收支')} onClick={() => doMark(r.id, 'neutral')}>
                   <Ban size={13} />{t('忽略')}
                 </button>
               )}
-              {r.direction !== 'transfer' && r.direction !== 'ignore' && (
-                <button className="text-blue hover:underline flex items-center gap-1" title={t('标记为内部转账，不计入收支')} onClick={() => doMark(r.id, 'transfer')}>
+              {r.direction !== 'neutral' && (
+                <button className="text-blue hover:underline flex items-center gap-1" title={t('标记为内部转账，不计入收支')} onClick={() => doMark(r.id, 'neutral')}>
                   <ArrowLeftRight size={13} />{t('转账')}
                 </button>
               )}
-              {r.direction === 'ignore' && (
+              {r.direction === 'neutral' && (
                 <button className="text-accent hover:underline" title={t('恢复为支出')} onClick={() => doMark(r.id, 'expense')}>{t('恢复')}</button>
               )}
             </>
@@ -544,10 +544,10 @@ export default function LedgerPage() {
           <div className="flex gap-2">
             {selectedIds.size > 0 && (
               <>
-                <button className="btn flex items-center gap-1" onClick={() => doBatchMark('ignore')} title={t('批量标记为忽略')}>
+                <button className="btn flex items-center gap-1" onClick={() => doBatchMark('neutral')} title={t('批量标记为忽略')}>
                   <Ban size={14} /> {t("批量忽略")}
                 </button>
-                <button className="btn flex items-center gap-1" onClick={() => doBatchMark('transfer')} title={t('批量标记为转账')}>
+                <button className="btn flex items-center gap-1" onClick={() => doBatchMark('neutral')} title={t('批量标记为转账')}>
                   <ArrowLeftRight size={14} /> {t("批量标转账")}
                 </button>
                 <button className="btn-danger btn flex items-center gap-2" onClick={doDelete}>
@@ -611,9 +611,9 @@ export default function LedgerPage() {
                     <span className={`mr-1 ${directionClass(r)}`}>{t(formatDirection(r.direction))}</span>
                     {r.description || r.raw_category}
                   </td>
-                  <td data-col="income" className={`text-right font-mono ${amountClass(r, true)}`}>{isCreditSide(r.direction) ? amount : '-'}</td>
-                  <td data-col="expense" className={`text-right font-mono ${isCreditSide(r.direction) ? 'text-muted' : amountClass(r, false)}`}>
-                    {!isCreditSide(r.direction) ? amount : '-'}
+                  <td data-col="income" className={`text-right font-mono ${amountClass(r, true)}`}>{isCreditSide(r) ? amount : '-'}</td>
+                  <td data-col="expense" className={`text-right font-mono ${isCreditSide(r) ? 'text-muted' : amountClass(r, false)}`}>
+                    {!isCreditSide(r) ? amount : '-'}
                   </td>
                   <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category || '-'}</td>
                   {renderEntryNote(r)}
@@ -705,9 +705,9 @@ export default function LedgerPage() {
                           <span className={`mr-1 ${directionClass(r)}`}>{t(formatDirection(r.direction))}</span>
                           {r.description || r.raw_category}
                         </td>
-                        <td data-col="income" className={`text-right font-mono ${amountClass(r, true)}`}>{isCreditSide(r.direction) ? amount : '-'}</td>
-                        <td data-col="expense" className={`text-right font-mono ${isCreditSide(r.direction) ? 'text-muted' : amountClass(r, false)}`}>
-                          {!isCreditSide(r.direction) ? amount : '-'}
+                        <td data-col="income" className={`text-right font-mono ${amountClass(r, true)}`}>{isCreditSide(r) ? amount : '-'}</td>
+                        <td data-col="expense" className={`text-right font-mono ${isCreditSide(r) ? 'text-muted' : amountClass(r, false)}`}>
+                          {!isCreditSide(r) ? amount : '-'}
                         </td>
                         {showCategoryCol && <td className="text-muted">{r.subcategory ? `${r.category}/${r.subcategory}` : r.category}</td>}
                         {renderEntryNote(r)}

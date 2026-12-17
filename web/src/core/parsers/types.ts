@@ -1,6 +1,7 @@
 // 解析器公共类型。新增平台只需实现 Adapter 并在 registry.ts 注册。
 
-export type Direction = 'expense' | 'income' | 'transfer' | 'ignore' | 'refund'
+/** 三大类资金方向；退款/去重/忽略等角色由 raw_json 元数据正交表达 */
+export type Direction = 'income' | 'expense' | 'neutral'
 
 export interface FundingSource {
   bank: string

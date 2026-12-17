@@ -2,7 +2,7 @@
 // 口径沿用 reports.ts：refund 作为负支出冲减，绝不计入收入。
 
 import type { LedgerEntry } from './types'
-import { isCounted } from './counting'
+import { isCounted, isRefundEntry, signedAmount } from './counting'
 
 export type PeriodGrain = 'day' | 'month' | 'year'
 
@@ -69,11 +69,9 @@ export interface BalanceAnalytics {
 }
 
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100
-const valueOf = (r: LedgerEntry) =>
-  r.direction === 'refund' ? -Math.abs(Number(r.amount) || 0) : (Number(r.amount) || 0)
-const isIncome = (r: LedgerEntry) => r.direction === 'income' && isCounted(r)
-const isExpenseSide = (r: LedgerEntry) =>
-  (r.direction === 'expense' || r.direction === 'refund') && isCounted(r)
+const valueOf = (r: LedgerEntry) => signedAmount(r)
+const isIncome = (r: LedgerEntry) => r.direction === 'income' && !isRefundEntry(r) && isCounted(r)
+const isExpenseSide = (r: LedgerEntry) => (r.direction === 'expense' || isRefundEntry(r)) && isCounted(r)
 const nameOf = (r: LedgerEntry) => (r.counterparty || '').trim() || '(未填写)'
 const keyOf = (time: string, grain: PeriodGrain) =>
   grain === 'day' ? time.slice(0, 10) : grain === 'year' ? time.slice(0, 4) : time.slice(0, 7)

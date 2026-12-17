@@ -4,7 +4,7 @@
 import type { LedgerEntry } from './types'
 import { Decimal } from 'decimal.js'
 import { UNCATEGORIZED } from './constants'
-import { expenseSideRows, incomeSideRows } from './counting'
+import { expenseSideRows, incomeSideRows, isRefundEntry, signedAmount } from './counting'
 
 export type ReportKind = 'expense' | 'income'
 export type ReportGrain = 'day' | 'month' | 'week' | 'year'
@@ -53,11 +53,9 @@ function buildForRows(rows: LedgerEntry[], grain: ReportGrain): OwnerReport {
   let total = new Decimal('0')
 
   for (const r of rows) {
-    if (r.direction !== 'expense' && r.direction !== 'income' && r.direction !== 'refund') continue
-    // 退款以负数计入，冲减支出；绝不作为 income（收入不虚高）
-    const amt = r.direction === 'refund'
-      ? new Decimal(r.amount).abs().negated()   // 退款行正负号都按冲减处理
-      : new Decimal(r.amount)
+    if (r.direction !== 'expense' && r.direction !== 'income') continue
+    // 退款行（direction=income + __refund_role）以负数计入，冲减支出；绝不虚增收入
+    const amt = new Decimal(signedAmount(r))
     total = total.plus(amt)
     periods.set(bucket(r.occurred_at, grain), (periods.get(bucket(r.occurred_at, grain)) ?? new Decimal('0')).plus(amt))
     const primary = r.category || UNCATEGORIZED
@@ -87,7 +85,7 @@ function buildForRows(rows: LedgerEntry[], grain: ReportGrain): OwnerReport {
   return {
     owner: '(未指定)',
     total: total.toFixed(2),
-    count: rows.filter(r => r.direction !== 'refund').length,
+    count: rows.filter(r => !isRefundEntry(r)).length,
     periods: periodItems,
     categories: catItems,
     category_tree: tree,

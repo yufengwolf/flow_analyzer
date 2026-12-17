@@ -238,12 +238,11 @@ export function clearManualMark(raw: Record<string, unknown>): Record<string, un
   return next
 }
 
-export const MANUAL_DIRECTIONS = ['ignore', 'transfer', 'expense', 'income'] as const
+export const MANUAL_DIRECTIONS = ['neutral', 'expense', 'income'] as const
 export type ManualDirection = typeof MANUAL_DIRECTIONS[number]
 
 const ACTION_OF: Record<ManualDirection, AuditAction> = {
-  ignore: 'manual_ignore',
-  transfer: 'manual_transfer',
+  neutral: 'manual_ignore',
   expense: 'manual_expense',
   income: 'manual_income',
 }
@@ -263,8 +262,8 @@ export async function markEntry(id: number, direction: ManualDirection, reason =
   const before: ChangeSnapshot = {
     direction: e.direction, amount: Number(e.amount), category: e.category, subcategory: e.subcategory,
   }
-  const newCategory = direction === 'ignore' ? 'ignore' : direction === 'transfer' ? '转账' : e.category
-  const newSub = direction === 'ignore' || direction === 'transfer' ? '' : e.subcategory
+  const newCategory = direction === 'neutral' ? 'ignore' : e.category
+  const newSub = direction === 'neutral' ? '' : e.subcategory
   // 本来就是目标方向（如 ignore → ignore）不写台账，也不算人工处理
   if (direction === e.direction && newCategory === e.category && newSub === e.subcategory) return null
   const nextRaw = writeManualMark(raw, direction, reason)
@@ -308,7 +307,8 @@ export async function restoreEntry(id: number): Promise<boolean> {
     direction: e.direction, amount: Number(e.amount), category: e.category, subcategory: e.subcategory,
   }
   const restored: ChangeSnapshot = {
-    direction: logs[0]?.direction_before || 'expense',
+    direction: (['income', 'expense', 'neutral'].includes(logs[0]?.direction_before)
+      ? logs[0].direction_before : 'expense') as LedgerEntry['direction'],
     amount: logs[0]?.amount_before == null ? Number(e.amount) : Number(logs[0].amount_before),
     category: logs[0]?.category_before ?? e.category,
     subcategory: logs[0]?.subcategory_before ?? e.subcategory,

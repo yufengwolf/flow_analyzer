@@ -65,7 +65,8 @@ def build(path, bad_balance=False):
     ], 1)
     # 第 2 页使用与第 1 页完全相同的 y=143/158；117.33-8.88=108.45 跨页也连续
     make_page([
-     (143, ['20261006','101010','支付宝','+8.88','999.00' if bad_balance else '117.33','测试商家丁','D000000004','电子商务','NA444测试商家丁']),
+     # 日志号与第 1 页结息行相同，验证重复日志号不会导致其中一行被误丢弃
+     (143, ['20261006','101010','支付宝','+8.88','999.00' if bad_balance else '117.33','测试商家丁','0000000001','电子商务','NA444测试商家丁']),
      (158, ['20261005','091010','财付通','-7.77','108.45','测试商家丙','C000000003','电子商务','UA333测试商家丙']),
     ], 2)
     p = doc[0]
@@ -191,7 +192,9 @@ try {
     const el = [...document.querySelectorAll('div')].find(x => x.textContent.includes('农行测试明细.pdf') && x.className.includes('rounded-md'))
     if (!el) return false; el.click(); return true
   })()`), '未找到 PDF 文件行')
-  assert.ok(await waitFor('document.querySelectorAll(\'tbody tr\').length === 6'), '预览行数不对（跨页漏单）')
+  // 新模型：0 元记录在导入前直接过滤，库里/预览都只保留 5 行非零流水
+  assert.ok(await waitFor('document.querySelectorAll(\'tbody tr\').length === 5'), '预览行数不对（跨页漏单 / 0 元行未过滤）')
+  assert.ok((await evaluate('document.body.innerText')).includes('已过滤 1 条 0 元记录'), '未提示过滤 0 元记录')
   const previewText = await evaluate('document.querySelector(\'table\').innerText')
   for (const marker of ['2026-12-01', '2026-11-21', '2026-10-05', '测试商家甲公司', '测试商家丙', '12.34']) {
     assert.ok(previewText.includes(marker), `预览缺少 ${marker}: ${previewText}`)
@@ -208,29 +211,30 @@ try {
   fs.writeFileSync(checkDb, Buffer.from(b64, 'base64'))
   const query = `import sqlite3,sys,json
 c=sqlite3.connect(sys.argv[1])
-rows=c.execute("select occurred_at,amount,direction,counterparty,description,order_id from ledger_entries order by occurred_at desc").fetchall()
+rows=c.execute("select occurred_at,amount,direction,counterparty,description,order_id,category,raw_json from ledger_entries order by occurred_at desc").fetchall()
 print(json.dumps(rows,ensure_ascii=False))`
   const r = spawnSync(PY, ['-c', query, checkDb], { encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
   const rows = JSON.parse(r.stdout)
-  assert.equal(rows.length, 6, '跨页同坐标行被拼接导致漏单')
+  assert.equal(rows.length, 5, '跨页同坐标行被拼接导致漏单 / 0 元行未过滤')
+  assert.ok(!rows.some(x => x[1] === 0), '0 元行应在导入时被过滤，不应入库')
   const byOrder = Object.fromEntries(rows.map(x => [x[5], x]))
   assert.equal(byOrder['A000000001'][2], 'expense')
   assert.equal(byOrder['A000000001'][3], '测试商家甲公司')
   assert.ok(byOrder['A000000001'][4].includes('测试商家甲公司'), '附言前缀未清理')
-  const zeroRow = rows.find(x => x[1] === 0)
   const interestRow = rows.find(x => x[1] === 0.01)
-  assert.ok(zeroRow && interestRow, '重复日志号的两行都应保留')
-  assert.equal(zeroRow[2], 'ignore', '0 元结息行应忽略')
-  assert.equal(interestRow[2], 'income')
+  const dupLogRow = rows.find(x => x[1] === 8.88)
+  assert.ok(interestRow && dupLogRow, '重复日志号的两行都应保留')
+  // 新模型：direction 只表达资金流向（+ 号 → income），是否计入靠 category/__not_counted，不塞进 direction
+  assert.equal(interestRow[2], 'income', '结息行方向由金额符号定（+0.01 → income）')
+  assert.equal(dupLogRow[2], 'income', '重复日志号另一行方向由金额符号定（+8.88 → income）')
   assert.equal(byOrder['B000000002'][3], '测试商户乙')
   assert.ok(byOrder['B000000002'][4].includes('服务'), '附言折行未合并')
   assert.equal(byOrder['C000000003'][1], 7.77, '第 2 页行金额被拼接')
   assert.equal(byOrder['C000000003'][2], 'expense')
   assert.equal(byOrder['C000000003'][3], '测试商家丙')
-  assert.equal(byOrder['D000000004'][1], 8.88, '第 2 页行金额被拼接')
-  assert.equal(byOrder['D000000004'][2], 'income')
-  assert.equal(byOrder['D000000004'][3], '测试商家丁')
+  assert.equal(dupLogRow[1], 8.88, '第 2 页行金额被拼接')
+  assert.equal(dupLogRow[3], '测试商家丁')
 
   // 余额不连续的账单必须告警，且不静默丢数据
   assert.ok(await clickText('继续导入'), '关闭导入结果弹窗失败')
@@ -251,7 +255,7 @@ print(json.dumps(rows,ensure_ascii=False))`
   })()`), '未找到异常 PDF 文件行')
   assert.ok(await waitFor('document.body.innerText.includes("请核对原始账单后再导入")'), '预览区未显示核对提示')
 
-  console.log('ABC PDF browser check passed: 6 rows across 2 pages, balance chain ok/alert, wrapped counterparty, duplicate log, zero-amount ignore')
+  console.log('ABC PDF browser check passed: 5 rows across 2 pages, balance chain ok/alert, wrapped counterparty, duplicate log, zero-amount filtered')
 } finally {
   if (ws) ws.close()
   chrome.kill('SIGKILL')

@@ -4,7 +4,7 @@
 import type { FingerprintMode, ParsedRow, TableData } from '../types'
 import { parseFundingFromPayment } from '../../funding'
 import { computeFingerprint } from './fingerprint'
-import { isRefundRow, mapDirection, normalize, parseAmount, parseDatetime, refundSnapshot, shouldIgnore } from './rules'
+import { isRefundRow, mapDirection, markRefundRole, normalize, parseAmount, parseDatetime, refundSnapshot, shouldIgnore } from './rules'
 
 export interface TableSpec {
   key: string
@@ -56,11 +56,12 @@ export function parseTableRows(spec: TableSpec, table: TableData): ParsedRow[] {
     const direction = mapDirection(getField(mapped, spec.fields.rawDir))
     const description = getField(mapped, spec.fields.description)
     const rawCategory = getField(mapped, spec.fields.rawCategory)
-    const finalDir = isRefundRow(status, description, rawCategory, amount)
-      ? 'refund'
-      : snapshot?.kind === 'full' || shouldIgnore(status, direction, amount)
-        ? 'ignore'
-        : direction
+    // 方向只表达资金流向（income/expense/neutral）；退款/忽略一律写元数据，不改方向。
+    // 退款行金额是「钱进来」，方向为 income，报表侧按 __refund_role 作负支出冲减。
+    const finalDir: ParsedRow['direction'] = isRefundRow(status, description, rawCategory, amount)
+      ? 'income'
+      : direction
+    const ignored = snapshot?.kind === 'full' || shouldIgnore(status, amount) || direction === 'neutral'
     const orderId = getField(mapped, spec.fields.orderId)
     const counterparty = getField(mapped, spec.fields.counterparty)
     const paymentMethod = getField(mapped, spec.fields.paymentMethod)
@@ -76,7 +77,7 @@ export function parseTableRows(spec: TableSpec, table: TableData): ParsedRow[] {
       scope,
       raw_json: mapped,
     }, spec.fingerprintMode)
-    const rawForDb = {
+    let rawForDb: Record<string, unknown> = {
       ...mapped,
       __account_scope: scope,
       ...(funding ? { __funding_source: funding } : {}),
@@ -85,6 +86,10 @@ export function parseTableRows(spec: TableSpec, table: TableData): ParsedRow[] {
         kind: snapshot.kind, note: snapshot.note,
       } } : {}),
     }
+    // 退款角色：独立退款行（isRefundRow）显式标记；全额快照自带 __refund_snapshot 也是退款事实
+    if (isRefundRow(status, description, rawCategory, amount) || snapshot) rawForDb = markRefundRole(rawForDb)
+    // 交易状态无效 / 原始不计收支：写标记，不改资金方向
+    if (ignored) rawForDb = { ...rawForDb, __not_counted: status ? 'status' : 'direction' }
     out.push({
       occurred_at: occurredAt,
       amount,
@@ -93,7 +98,7 @@ export function parseTableRows(spec: TableSpec, table: TableData): ParsedRow[] {
       counterparty,
       description,
       raw_category: rawCategory,
-      category: '',
+      category: ignored ? 'ignore' : '',
       subcategory: '',
       payment_method: paymentMethod,
       status,

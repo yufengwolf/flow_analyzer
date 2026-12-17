@@ -244,13 +244,13 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
   }
 
   // 银行侧所有真实资金方向都参与：支出扣款、退款入账、已忽略行、银行退款行。
-  const BANK_DIRECTIONS = new Set(['expense', 'income', 'ignore', 'refund'])
+  const BANK_DIRECTIONS = new Set<LedgerEntry['direction']>(['expense', 'income'])
   const banks = all.filter(e => isBankSource(e.source) && BANK_DIRECTIONS.has(e.direction))
 
   for (const bank of banks) {
     const raw = rawOf(bank)
     const meta = raw.__cross_dedup as DedupeMeta | undefined
-    if (meta?.applied && !meta.restored && bank.direction === 'ignore') {
+    if (meta?.applied && !meta.restored) {
       result.scanned++; result.already++
       result.details.push({ bankId: bank.id, bankTime: bank.occurred_at, amount: Number(bank.amount), summary: String(raw['交易摘要'] ?? raw['摘要'] ?? ''), platform: meta.platform, action: 'already' })
       continue
@@ -360,7 +360,8 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
       mergedPlatformIds: isMerged ? mergedHit!.ids : undefined,
     }
     setMeta(db, bank, raw, newMeta)
-    db.run("UPDATE ledger_entries SET direction='ignore', category='ignore', subcategory='' WHERE id = ?", [bank.id])
+    // 方向是账单事实，去重只改分类 + 元数据；isCounted() 靠 __cross_dedup 排除
+    db.run("UPDATE ledger_entries SET category='ignore', subcategory='' WHERE id = ?", [bank.id])
     const amountNote = !isMerged && bestDelta !== 0
       ? `，金额相差 ¥${(Math.abs(bestDelta) / 100).toFixed(2)}（红包/优惠抵扣）`
       : ''
@@ -370,7 +371,7 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
     logChange(db, {
       action: 'cross_dedup', entry: bank,
       before: { direction: bank.direction, amount: Number(bank.amount), category: bank.category, subcategory: bank.subcategory },
-      after: { direction: 'ignore', amount: Number(bank.amount), category: 'ignore', subcategory: '' },
+      after: { direction: bank.direction, amount: Number(bank.amount), category: 'ignore', subcategory: '' },
       reason,
       detail: JSON.stringify({ bankId: bank.id, platformId, platformSource, diffSeconds, matchedBy: isMerged ? 'merged' : bestBy, fundingKey: bestKey, mergedPlatformIds: isMerged ? mergedHit!.ids : undefined, amountDeltaCents: !isMerged && bestBy === 'funding-near' ? bestDelta : undefined }),
     })
@@ -398,14 +399,14 @@ export async function restoreCrossDedup(id: number): Promise<boolean> {
   const meta = raw.__cross_dedup as DedupeMeta | undefined
   if (!meta?.applied) return false
 
-  const dir = (meta.originalDirection === 'ignore' ? 'expense' : meta.originalDirection) as LedgerEntry['direction']
-  db.run('UPDATE ledger_entries SET direction=?, category=?, subcategory=? WHERE id=?',
-    [dir, meta.originalCategory, meta.originalSubcategory, e.id])
+  // 方向从未被去重改写，撤销只恢复分类
+  db.run('UPDATE ledger_entries SET category=?, subcategory=? WHERE id=?',
+    [meta.originalCategory, meta.originalSubcategory, e.id])
   setMeta(db, e, raw, { ...meta, restored: true })
   logChange(db, {
     action: 'cross_dedup_restore', entry: e,
     before: { direction: e.direction, amount: Number(e.amount), category: e.category, subcategory: e.subcategory },
-    after: { direction: dir, amount: Number(e.amount), category: meta.originalCategory, subcategory: meta.originalSubcategory },
+    after: { direction: e.direction, amount: Number(e.amount), category: meta.originalCategory, subcategory: meta.originalSubcategory },
     reason: '撤销跨平台重复忽略，恢复为银行原始交易',
     detail: JSON.stringify({ bankId: e.id, platformId: meta.platformId }),
   })

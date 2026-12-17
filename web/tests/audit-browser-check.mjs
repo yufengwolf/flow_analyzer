@@ -153,7 +153,7 @@ try {
     const b = [...tr.querySelectorAll('button')].find(x => x.textContent.trim() === '忽略');
     if (!b) return false; b.click(); return true;
   })()`), '未找到忽略按钮')
-  assert.ok(await waitFor(`document.querySelector('[data-entry-id="2"]')?.textContent.includes('手动·忽略')`), '忽略标记未显示')
+  assert.ok(await waitFor(`document.querySelector('[data-entry-id="2"]')?.textContent.includes('手动·不计收支')`), '手动标记未显示')
 
   await navigate('/report')
   assert.ok(await waitFor('document.body.innerText.includes("总支出")'), '报表未刷新')
@@ -168,7 +168,7 @@ try {
   for (const kw of ['手动标记忽略', '乙商店', '在流水页手动标记']) {
     assert.ok(auditText.includes(kw), `处理记录缺少: ${kw}`)
   }
-  assert.ok(/支出\s*→\s*忽略/.test(auditText), '处理记录缺少方向变化 支出→忽略')
+  assert.ok(/支出\s*→\s*不计收支/.test(auditText), '处理记录缺少方向变化 支出→不计收支')
   assert.ok(await click('button', '查看流水'), '未找到查看流水按钮')
   assert.ok(await waitFor('location.search.includes("entry=2") && !!document.querySelector("[data-entry-id=\\"2\\"]")'), '未能从处理记录定位到流水')
 
