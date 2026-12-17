@@ -12,18 +12,20 @@
 // 幂等：pending 且 reason 一致则保留原 at；成功去重 / 配对后自动清除 pending；
 // 人工 resolved 永久保留，不自动改写。
 //
-// 触发的三种 reason：
+// 触发的两种 reason：
 //   bank-unmatched    银行支出未找到平台对应
-//   bank-income       银行收入无平台承载（工资等）
 //   refund-unmatched  退款未找到原单（独立退款）
+// 银行收入（工资等）不再存疑：银行本就是收入的承载方，不由平台代理；
+// 消费信贷还款（信用卡/花呗/白条/月付）自带 __settlement 解释，也不存疑。
 
 import { getDB, type FlowDB } from './storage'
 import { logChange } from './audit'
 import { isBankSource } from './parsers/registry'
 import { isRefundRole } from './parsers/shared/rules'
+import { isSettlementRole } from './parsers/shared/settlement'
 import type { LedgerEntry } from './types'
 
-export type ReviewReason = 'bank-unmatched' | 'bank-income' | 'refund-unmatched'
+export type ReviewReason = 'bank-unmatched' | 'refund-unmatched'
 export type ReviewState = 'pending' | 'resolved'
 export type ReviewDecision = 'confirmed' | 'dismissed'
 
@@ -75,6 +77,7 @@ function decideReason(e: LedgerEntry, raw: Record<string, unknown>): { reason: R
   if (dedup?.applied && !dedup.restored) return null
   const internal = raw.__internal_transfer as { applied?: boolean; restored?: boolean } | undefined
   if (internal?.applied && !internal.restored) return null
+  if (isSettlementRole(raw)) return null
   if (e.direction === 'neutral' || raw.__not_counted) return null
   if (Math.abs(Number(e.amount) || 0) < 0.005) return null
   const snapshot = raw.__refund_snapshot as { kind?: string } | undefined
@@ -91,9 +94,12 @@ function decideReason(e: LedgerEntry, raw: Record<string, unknown>): { reason: R
 
   // 平台行自带业务语义，不参与"银行补充通道"的存疑判定
   if (!isBankSource(e.source)) return null
+  // 银行收入（工资 / 报销 / 理财入账）不由平台承载，是正常入账，不存疑。
+  // 只对银行支出且找不到平台对应标记存疑。
+  if (e.direction !== 'expense') return null
 
   const detail = String(raw['交易摘要'] ?? raw['摘要'] ?? e.description ?? '')
-  return { reason: e.direction === 'income' ? 'bank-income' : 'bank-unmatched', detail }
+  return { reason: 'bank-unmatched', detail }
 }
 
 /** 写回 __review 到 raw_json（只动这一个字段，原始账单列与其它元数据不变） */

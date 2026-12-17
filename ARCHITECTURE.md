@@ -7,12 +7,13 @@
 ## 本架构的五条硬约束
 
 1. `direction` 只有 `income / expense / neutral`，表达**资金流向**，不再塞入“是否计入”“退款角色”“忽略/转账状态”。
-2. `isCounted()` 是全应用**唯一计入口径**；去重、退款、内部转账、手工标记等状态全部正交写在 `raw_json` 元数据里。
+2. `isCounted()` 是全应用**唯一计入口径**；去重、退款、内部转账、消费信贷清偿、手工标记等状态全部正交写在 `raw_json` 元数据里。
 3. 分类前必须先过**大类闸门**：收入行只扫收入词，支出行只扫支出词，不计收支行不参与分类。
 4. 对账动作**不改写资金方向**；只改分类、金额、对方名和元数据。人工标记方向具有最高优先级。
 5. `direction` 收敛不做老库兼容层；历史值回退到三值由 `rebuildDirection()` 统一处理，回滚靠 git。
 6. 处理分**两阶段**：阶段一单账单内部（并行、只看本文件），阶段二全库聚合（跨平台去重 / 退款 / 内部转账 / 存疑）。ignore 分前后，唯一标准是"判断所需信息是否在本账单内"。
-7. **银行卡是补充通道**：业务语义由平台承载；平台账单无法覆盖小平台与工资入账，所以"无平台对应"不判错，而是记存疑标记供后续聚合参考。存疑是正交轴，**默认不影响计入**。
+7. **银行卡是补充通道**：业务语义由平台承载；平台账单无法覆盖线下消费，所以"银行支出无平台对应"不判错，记存疑标记供人工核实。存疑是正交轴，**默认不影响计入**。银行**收入**（工资 / 报销 / 理财入账）本就不由平台承载，是正常入账，**不存疑**。
+8. **消费信贷还款是清偿、不是新支出**：信用卡 / 花呗 / 白条 / 月付的还款，对应消费已在平台账单计过一次，银行这笔只是清偿，再计一次就是重复 → 阶段一打 `__settlement` 元数据，不计收支也不存疑。房贷 / 车贷月供是大额真实支出（主要还利息、无平台承载），由词库 `keep` 豁免，照常计入。
 
 ---
 
@@ -128,6 +129,7 @@ flowchart TD
 | `__refund_applied` | `refunds.ts` | `{applied, action, targetId, refundId, offset, closedOrder…}` | 退款对账结果，决定两笔是否计入 |
 | `__cross_dedup` | `crossDedupe.ts` | `{applied, platform, platformId, matchedBy, restored…}` | 银行侧重复流水；撤销后 `restored=true` |
 | `__internal_transfer` | `internalTransfer.ts` | `partnerId / original / restored…` | 家人内部往来；撤销后恢复分类与对方名 |
+| `__settlement` | `parsers/shared/settlement.ts`（阶段一分类时） | `{kind:'consume-repay', word, field, original:{category,subcategory}, applied, restored?, at}` | 消费信贷还款（清偿）；`isCounted()` 排除，撤销恢复原分类 |
 | `__classify_ignored_by` | `classify.ts` | `'status'` / `'family'` | 分类层把行判为不计收支的原因 |
 | `__manual_mark` | `audit.ts` | `{direction, reason, marked_at}` | 人工标记；重算时最高优先级 |
 
@@ -265,7 +267,9 @@ flowchart TD
     D -->|是| Z
     D -->|否| E{__internal_transfer 生效 ?}
     E -->|是| Z
-    E -->|否| F{__refund_snapshot.kind = full ?}
+    E -->|否| S{__settlement 生效 ?}
+    S -->|是| Z
+    S -->|否| F{__refund_snapshot.kind = full ?}
     F -->|是| Z
     F -->|否| G{__refund_applied 命中 offset / ignore / targetId ?}
     G -->|是| Z
@@ -379,37 +383,72 @@ flowchart TD
 |---|---|
 | 载体 | `raw_json.__review = { state, reason, matchedBy?, detail?, at }` |
 | `state` | `pending`（待核实）/ `resolved`（已人工确认，含 `by`/`note`）；去重或配对成功时自动消除 |
-| `reason` | `bank-unmatched`（银行行未找到平台对应）/ `refund-unmatched`（退款未找到原单）/ `bank-income`（银行收入无平台承载，如工资） |
-| 计入影响 | **无**。`isCounted()` 不读 `__review`——存疑行照常计入，避免漏记工资与小平台消费 |
+| `reason` | `bank-unmatched`（银行支出未找到平台对应）/ `refund-unmatched`（退款未找到原单）。银行收入不存疑；消费信贷还款有 `__settlement` 解释，也不存疑 |
+| 计入影响 | **无**。`isCounted()` 不读 `__review`——存疑行照常计入，避免漏记线下消费 |
 | 可见性 | 流水页显示"存疑"标记 + 筛选入口；处理记录留痕，可人工标记 resolved |
 
 触发与消解：
 
 ```mermaid
 flowchart TD
-    A["阶段二扫描到银行行 / 独立退款"] --> B{"找到平台对应或原单？"}
-    B -->|"命中"| C["去重或配对<br/>不写存疑"]
+    A["阶段二扫描银行行 / 独立退款"] --> B0{"银行收入 / 清偿 / 已解释？"}
+    B0 -->|"是：正常入账或还款"| C["不写存疑"]
+    B0 -->|"否：银行支出 / 独立退款"| B{"找到平台对应或原单？"}
+    B -->|"命中"| C
     B -->|"银行支出未命中"| D["__review<br/>reason=bank-unmatched"]
-    B -->|"银行收入未命中"| E["__review<br/>reason=bank-income"]
     B -->|"退款未命中"| F["__review<br/>reason=refund-unmatched"]
     D --> G["后续导入平台账单<br/>触发全库重扫"]
-    E --> G
     F --> G
     G -->|"重新命中→消除"| C
     G -->|"仍未命中"| H["人工核实<br/>标记 resolved"]
 ```
 
-**为什么默认不影响计入**：存疑的代价应该只是"多一次人工核实"，而不是"漏记一笔真实收支"。工资走银行卡、线下消费走银行卡，都没有平台对应，若一律忽略会造成系统性少计。所以存疑只标记、不排除，把判断权留给人。
+**为什么默认不影响计入**：存疑的代价应该只是"多一次人工核实"，而不是"漏记一笔真实收支"。线下消费走银行卡没有平台对应，若一律忽略会造成系统性少计。所以存疑只标记、不排除，把判断权留给人。银行收入（工资等）本就不由平台承载，不进存疑扫描——既标记也无意义。
 
 落地实现（`web/src/core/review.ts`）：
 
 | 环节 | 实现 |
 |---|---|
-| 扫描 `reconcileReview()` | 阶段二末尾（导入尾 `ImportPage.tsx` + 启动 `useBootstrap.ts`）全库扫描；判定顺序：已去重 / 内部转账 / 无效 / 原始不计收支 / 全额快照 / 已配对退款 → 不存疑；独立退款优先于"已忽略行"判断（`category='ignore'` 的独立退款仍须标记） |
+| 扫描 `reconcileReview()` | 阶段二末尾（导入尾 `ImportPage.tsx` + 启动 `useBootstrap.ts`）全库扫描；判定顺序：已去重 / 内部转账 / 消费信贷清偿 / 无效 / 原始不计收支 / 全额快照 / 已配对退款 → 不存疑；银行收入不存疑；独立退款优先于"已忽略行"判断（`category='ignore'` 的独立退款仍须标记） |
 | 幂等与消解 | pending 且 reason 一致 → 保留原 `at`；不再存疑（被去重 / 配对成功）→ 自动删除 `__review`；resolved → 永久保留不被扫描改写 |
 | 人工确认 `resolveReview()` | `confirmed`（属实）/ `dismissed`（误报），只作用于 pending；写 `state/decision/note/by/at` + `change_log` 一条 `review_resolved`（该动作不改方向/金额/分类，靠 `ALWAYS_LOG_ACTIONS` 绕过"无字段变化"过滤） |
 | 展示 | 流水页 `getRowMark` 出 `存疑·待核实` / `存疑·已核实`，操作列给确认/误报按钮；方向筛选旁加"存疑"下拉（`ListFilter.review` → SQL 读 `raw_json` 的 state，兼容有无空格的序列化） |
 | 计入 | `counting.ts` 的 `isCounted()` 不读 `__review`，存疑行金额照常按方向计入 |
+
+### 4.3 消费信贷清偿：`__settlement`
+
+信用卡 / 花呗 / 京东白条 / 美团月付的还款，对应消费已在平台账单计过一次支出；银行这笔钱出去只是**清偿**，再计一次就是双重计算。反之房贷 / 车贷月供是大额真实支出（主体是利息、无平台承载），必须照常计入。二者靠可配置词库区分，**阶段一**（只看本行文本）就能判定。
+
+| 维度 | 取值 / 结构 |
+|---|---|
+| 载体 | `raw_json.__settlement = { kind:'consume-repay', word, field, original:{category,subcategory}, applied, restored?, at }` |
+| 词库 | `seeds/settlements.json`（系统基线）+ `settlements.user.json`（本地私有，不入库不上传）；`consumeRepay` 为清偿词，`keep` 为保留词 |
+| 判定 | 收 `摘要 + 对方 + 附言` 三段文本；**keep 优先**——命中任一 keep 词整行保留（"房贷还款"不会被"还款"误伤），否则命中 consumeRepay 词即标记 |
+| 方向 | **不改** `direction`（钱确实出去了，`expense` 是事实），只改 `category='ignore'` + 写元数据 |
+| 计入 | `isCounted()` 读 `__settlement.applied && !restored` → 排除；撤销后恢复原分类并重新计入 |
+| 存疑 | 自带解释，`reconcileReview()` 跳过，不打 `bank-unmatched` |
+
+```mermaid
+flowchart TD
+    A["阶段一银行支出行"] --> B{"文本命中 keep 词？<br/>房贷 / 月供 / 车贷"}
+    B -->|是| C["照常分类计入<br/>不写 __settlement"]
+    B -->|否| D{"文本命中 consumeRepay 词？<br/>信用卡 / 花呗 / 白条 / 月付还款"}
+    D -->|否| C
+    D -->|是| E["__settlement 生效<br/>category=ignore<br/>不计收支 + 不存疑"]
+    E --> F["流水页显示清偿标记<br/>可撤销 → 恢复原分类"]
+```
+
+落地实现：
+
+| 环节 | 实现 |
+|---|---|
+| 判定 / 打标 | `parsers/shared/settlement.ts` 纯函数 `detectConsumeRepay` / `applySettlement`；词库由 `taxonomy.ts` 合并后注入 `Rules.settlement`，`classify.ts` 在阶段一分类中调用 |
+| 幂等与优先级 | 已生效行重算不刷新 `at`；人工标记 / 已撤销 / 已去重 / 内部转账 / 状态忽略 / 退款行优先，不被清偿覆盖；重算时已生效行重新压住 `ignore` 分类 |
+| 撤销 | `core/settlement.ts` 的 `restoreSettlement()`：恢复 `original` 分类、写 `restored=true`，`change_log` 留一条 `settle_restore` |
+| 处理记录 | 导入时 `ImportPage.tsx` 对首次命中写 `settle_ignore` |
+| 展示 | 流水页 `getRowMark` 出"消费信贷还款·已忽略"，操作列给撤销按钮；金额灰显（不计入） |
+
+**为何不放阶段二**：判定只需本行的摘要 / 对方 / 附言，不依赖其它账单导没导入，符合"阶段一判断内在属性"的分界；也和去重 / 退款 / 内部转账正交、互不覆盖。
 
 ---
 
@@ -469,13 +508,18 @@ flowchart TD
 | 展示 | 导入预分类 | `web/src/pages/ImportPage.tsx` |
 | 启动 | 播种与对账编排 | `web/src/hooks/useBootstrap.ts` |
 | 存疑扫描 | 阶段二存疑标记 | `web/src/core/review.ts`（`reconcileReview` / `resolveReview` / `reviewOf`） |
+| 资金动作识别 | 消费信贷清偿打标 / 撤销 | `web/src/core/parsers/shared/settlement.ts`（判定打标）、`web/src/core/settlement.ts`（撤销 / 读取） |
 
 ### 7.1 迭代状态
 
 | 项 | 设计位置 | 状态 |
 |---|---|---|
-| 存疑标记 `reconcileReview()` + `__review` | §4.2 | **已落地**：阶段二末尾全库扫描，三类 reason、幂等、自动消解；`counting.ts` 不读该字段；流水页加标记与筛选 |
+| 存疑标记 `reconcileReview()` + `__review` | §4.2 | **已落地**：阶段二末尾全库扫描，两类 reason（`bank-unmatched` / `refund-unmatched`）、幂等、自动消解；银行收入不存疑；`counting.ts` 不读该字段；流水页加标记与筛选 |
 | 存疑消解与人工确认 `resolveReview()` | §4.2 | **已落地**：`confirmed`/`dismissed` 只作用 pending，写 `state/decision/note` + `change_log` 一条 `review_resolved` |
+| 消费信贷清偿 `__settlement` | §4.3 | **已落地**：阶段一词库识别（keep 优先豁免房贷车贷）、`isCounted()` 排除、不存疑、流水页标记与撤销、处理记录留痕 |
 | 三条铁律的字段归位 | 对话定案 | 后续迭代：派生结论仍混在 `raw_json.__*` 与实体列之间，按"原始区只读 / 派生结论单一落点 / 覆盖项独立"逐步收口，保持幂等 |
 
 > 存疑模型已实现并通过单元测试（`review.test.mjs`）、真实 Chrome 链路（`review-browser-check.mjs`）与 8 份真实账单端到端回归。
+> 消费信贷清偿已实现并通过单元测试（`settlement.test.mjs`）、真实 Chrome 链路（`settlement-browser-check.mjs`）。
+
+> 词库校准说明：`seeds/settlements.json` 的光杆动作词（还款 / 代还 / 结清等）是通用兜底，具体产品词可在本地 `settlements.user.json` 增补。命中词以真实银行摘要为准，不凭空罗列；本地词库不进仓库 / 不上传。

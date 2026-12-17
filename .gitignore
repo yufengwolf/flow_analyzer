@@ -1,3 +1,4 @@
 # 用户级分类 / 白名单：本地私有，不进仓库 / 不上传
 /seeds/keywords.user.json
 /seeds/family_accounts.user.json
+/seeds/settlements.user.json

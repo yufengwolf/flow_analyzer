@@ -10,6 +10,7 @@ export type AuditAction =
   | 'refund_net' | 'refund_ignore' | 'refund_standalone'
   | 'cross_dedup' | 'cross_dedup_restore'
   | 'internal_transfer' | 'internal_transfer_restore'
+  | 'settle_ignore' | 'settle_restore'
   | 'review_resolved'
   | 'family_ignore' | 'reclassify' | 'delete' | 'batch_delete'
 
@@ -54,6 +55,7 @@ const ACTIONS: AuditAction[] = [
   'manual_ignore', 'manual_transfer', 'manual_expense', 'manual_income', 'manual_restore',
   'refund_net', 'refund_ignore', 'refund_standalone', 'cross_dedup', 'cross_dedup_restore',
   'internal_transfer', 'internal_transfer_restore',
+  'settle_ignore', 'settle_restore',
   'review_resolved',
   'family_ignore', 'reclassify', 'delete', 'batch_delete',
 ]

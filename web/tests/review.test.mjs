@@ -75,12 +75,13 @@ try {
 
   const rows = [
     row(1, 'icbc', 'expense', { '交易摘要': 'POS消费' }),                    // 银行支出 → bank-unmatched
-    row(2, 'abc', 'income', { '摘要': '工资' }),                             // 银行收入 → bank-income
+    row(2, 'abc', 'income', { '摘要': '工资' }),                             // 银行收入 → 不存疑（收入不由平台承载）
     row(3, 'alipay', 'income', { __refund_role: 'refund', __refund_applied: { action: 'standalone' } }), // 独立退款 → refund-unmatched
     row(4, 'wechat', 'expense', { '商品': '便利店' }),                        // 平台行 → 不存疑
     row(5, 'icbc', 'expense', { __cross_dedup: { applied: true } }),          // 已去重 → 不存疑
     row(6, 'icbc', 'income', { __refund_role: 'refund', __refund_applied: { applied: true, action: 'net' } }), // 已配对退款 → 不存疑
     row(7, 'alipay', 'income', { __refund_role: 'refund', __refund_applied: { action: 'standalone' } }, 'ignore'), // 独立退款本身 category=ignore，仍须标 refund-unmatched
+    row(8, 'icbc', 'expense', { '交易摘要': '信用卡还款', __settlement: { kind: 'consume-repay', applied: true } }, 'ignore'), // 消费信贷还款 → 不存疑
   ]
 
   globalThis.__RV_CHANGES__ = []
@@ -101,29 +102,30 @@ try {
     async save() {},
   }
 
-  // ===== 首次扫描：三类存疑被标记 =====
+  // ===== 首次扫描：银行支出 + 独立退款(2笔) 共标 3 次 =====
   const first = await reconcileReview()
-  assert.equal(first.marked, 4, '银行支出/银行收入/独立退款(2笔含 ignore 分类)共标 4 次')
+  assert.equal(first.marked, 3, '银行支出 + 独立退款(2笔含 ignore 分类)共标 3 次')
   assert.equal(first.cleared, 0)
   assert.equal(reviewOf(rows[0]).reason, 'bank-unmatched', '银行支出未匹配')
-  assert.equal(reviewOf(rows[1]).reason, 'bank-income', '银行收入无平台承载')
+  assert.equal(reviewOf(rows[1]), null, '银行收入（工资）不再存疑')
   assert.equal(reviewOf(rows[2]).reason, 'refund-unmatched', '独立退款未找到原单')
   assert.equal(reviewOf(rows[6]).reason, 'refund-unmatched', 'ignore 分类的独立退款仍标存疑')
   assert.equal(reviewOf(rows[3]), null, '平台行不存疑')
   assert.equal(reviewOf(rows[4]), null, '已去重银行行不存疑')
   assert.equal(reviewOf(rows[5]), null, '已配对退款不存疑')
+  assert.equal(reviewOf(rows[7]), null, '消费信贷还款自带解释，不存疑')
   assert.equal(reviewOf(rows[0]).state, 'pending')
 
   // ===== 幂等：再次扫描不新增，at 不变 =====
   const at1 = reviewOf(rows[0]).at
   const second = await reconcileReview()
   assert.equal(second.marked, 0, '重复扫描不再新增标记')
-  assert.equal(second.preserved, 4, '已标记行被保留')
+  assert.equal(second.preserved, 3, '已标记行被保留')
   assert.equal(reviewOf(rows[0]).at, at1, '幂等保留原 at')
 
   // ===== 默认不影响计入：存疑行照常计入 =====
   assert.equal(isCounted(rows[0]), true, '银行支出存疑仍计入')
-  assert.equal(isCounted(rows[1]), true, '银行收入存疑仍计入')
+  assert.equal(isCounted(rows[1]), true, '银行收入照常计入')
   assert.equal(isCounted(rows[2]), true, '独立退款存疑仍计入（report 侧按负支出冲减）')
 
   // ===== 自动消解：银行行被去重后 pending 被清除 =====
@@ -135,21 +137,21 @@ try {
   assert.equal(reviewOf(rows[0]), null)
 
   // ===== 人工确认：confirmed / dismissed 只作用于 pending =====
-  const ok = await resolveReview(2, 'dismissed', '其实是理财赎回')
+  const ok = await resolveReview(3, 'dismissed', '其实是已退款的重复行')
   assert.equal(ok, true)
-  assert.equal(reviewOf(rows[1]).state, 'resolved')
-  assert.equal(reviewOf(rows[1]).decision, 'dismissed')
-  assert.equal(reviewOf(rows[1]).note, '其实是理财赎回')
+  assert.equal(reviewOf(rows[2]).state, 'resolved')
+  assert.equal(reviewOf(rows[2]).decision, 'dismissed')
+  assert.equal(reviewOf(rows[2]).note, '其实是已退款的重复行')
   assert.equal(globalThis.__RV_CHANGES__.at(-1).action, 'review_resolved', '人工确认写处理记录')
-  const resolvedAt = reviewOf(rows[1]).at
+  const resolvedAt = reviewOf(rows[2]).at
 
   // resolved 后重复扫描不改写
   const fourth = await reconcileReview()
   assert.equal(fourth.preserved >= 2, true)
-  assert.equal(reviewOf(rows[1]).at, resolvedAt, 'resolved 状态不再被扫描改写')
+  assert.equal(reviewOf(rows[2]).at, resolvedAt, 'resolved 状态不再被扫描改写')
 
   // 非 pending 行不能 resolve
-  assert.equal(await resolveReview(2, 'confirmed'), false, '已 resolved 的行不能再次确认')
+  assert.equal(await resolveReview(3, 'confirmed'), false, '已 resolved 的行不能再次确认')
   assert.equal(await resolveReview(999, 'confirmed'), false, '不存在的行返回 false')
 
   console.log('review.test.mjs PASS')

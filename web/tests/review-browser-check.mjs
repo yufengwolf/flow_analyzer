@@ -41,8 +41,8 @@ def review(reason):
 rows = [
  ('2026-01-01 10:00:00', 120, 'expense', 'icbc', '商户A', 'POS消费', '日常购物', '本人',
    json.dumps({'交易摘要':'POS消费','__review':review('bank-unmatched')}, ensure_ascii=False, separators=(',',':'))),
- ('2026-01-02 10:00:00', 300, 'income', 'abc', '工资代发', '工资', '收入所得', '本人',
-   json.dumps({'摘要':'工资','__review':review('bank-income')}, ensure_ascii=False, separators=(',',':'))),
+ ('2026-01-02 10:00:00', 300, 'expense', 'abc', '商户B', '线下消费', '日常购物', '本人',
+   json.dumps({'交易摘要':'POS消费','__review':review('bank-unmatched')}, ensure_ascii=False, separators=(',',':'))),
  ('2026-01-03 10:00:00', 88, 'income', 'alipay', '退款商户', '退款成功', 'ignore', '本人',
    json.dumps({'交易状态':'退款成功','__refund_role':'refund','__refund_applied':{'applied':True,'action':'standalone'},'__review':review('refund-unmatched')}, ensure_ascii=False, separators=(',',':'))),
  ('2026-01-04 10:00:00', 66, 'expense', 'wechat', '便利店', '购物', '日常购物', '本人', '{}'),

@@ -16,6 +16,7 @@ const ACTIONS = [
   'refund_net', 'refund_ignore', 'refund_standalone',
   'cross_dedup', 'cross_dedup_restore',
   'internal_transfer', 'internal_transfer_restore',
+  'settle_ignore', 'settle_restore',
   'review_resolved',
   'family_ignore', 'reclassify', 'delete', 'batch_delete',
 ]
@@ -33,6 +34,8 @@ const ACTION_LABEL: Record<string, string> = {
   cross_dedup_restore: '撤销去重',
   internal_transfer: '内部转账归一',
   internal_transfer_restore: '撤销内部转账归一',
+  settle_ignore: '消费信贷还款·不计收支',
+  settle_restore: '撤销清偿标记',
   review_resolved: '存疑人工确认',
   family_ignore: '白名单命中忽略',
   reclassify: '重分类',
@@ -46,6 +49,7 @@ const ACTION_TONE: Record<string, string> = {
   refund_net: 'text-accent2', refund_ignore: 'text-muted', refund_standalone: 'text-amber',
   cross_dedup: 'text-blue', cross_dedup_restore: 'text-accent',
   internal_transfer: 'text-blue', internal_transfer_restore: 'text-accent',
+  settle_ignore: 'text-blue', settle_restore: 'text-accent',
   review_resolved: 'text-amber',
   family_ignore: 'text-amber', reclassify: 'text-blue', delete: 'text-accent2', batch_delete: 'text-accent2',
 }

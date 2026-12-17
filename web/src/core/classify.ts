@@ -3,7 +3,8 @@
 // 分类唯一来源：数据库里的关键词 + seeds/keywords.json（平台原分类已并入关键词）
 
 import type { ParsedRow } from './parsers/detect'
-import { loadSeeds } from './taxonomy'
+import { loadSeeds, type SettlementSeeds } from './taxonomy'
+import { applySettlement, isSettlementRole, DEFAULT_SETTLEMENT_CONFIG } from './parsers/shared/settlement'
 import { FALLBACK_PRIMARY, RESERVED_SECONDARY, UNCATEGORIZED } from './constants'
 import { getDB } from './storage'
 import { logChange } from './audit'
@@ -40,6 +41,7 @@ export interface Rules {
   whitelist: Set<string>
   channels: Set<string>
   categories: Set<string>
+  settlement: SettlementSeeds
 }
 
 export interface ClassifyInput {
@@ -92,6 +94,9 @@ export async function loadRules(): Promise<Rules> {
     whitelist: new Set(whitelistRows.map(r => r.name).filter(Boolean)),
     channels: seeds.channels,
     categories: new Set(catRows.map(r => r.name)),
+    settlement: seeds.settlement?.consumeRepay?.length
+      ? seeds.settlement
+      : DEFAULT_SETTLEMENT_CONFIG,
   }
 }
 
@@ -240,7 +245,13 @@ export function classifyRow(row: ParsedRow, rules: Rules): ParsedRow {
     return row
   }
 
-  // 2. 白名单 → 不计收支（内部往来不计收支，导入时留原因）
+  // 2. 消费信贷清偿（阶段一，只看本行文本）：信用卡/花呗/白条/月付还款 → 不计收支；
+  //    房贷/车贷由词库 keep 豁免，继续走正常分类照常计入。方向保持 expense 事实。
+  //    首次命中或重算时已生效，都直接结束分类，不让关键词树把 ignore 改回去。
+  applySettlement(row, rules.settlement)
+  if (isSettlementRole(row.raw_json)) return row
+
+  // 3. 白名单 → 不计收支（内部往来不计收支，导入时留原因）
   if (row.counterparty && rules.whitelist.has(row.counterparty)) {
     row.direction = 'neutral'
     row.category = 'ignore'

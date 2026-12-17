@@ -5,12 +5,19 @@
 
 type KeywordTree = Record<string, Record<string, string[]> | string[]>
 
+export interface SettlementSeeds {
+  consumeRepay: string[]
+  keep: string[]
+}
+
 interface Seeds {
   // 一级 -> 二级 -> 关键词；默认关键词在「未分类」下，键顺序即一级显示顺序
   keywords: KeywordTree
   channels: Set<string>
   // 白名单：命中即忽略的对方名；系统基线在前，本地私有补充在后
   whitelist: string[]
+  // 资金动作性质词库：消费信贷还款 vs 房贷车贷保留项
+  settlement: SettlementSeeds
 }
 
 let _cached: Seeds | null = null
@@ -48,6 +55,22 @@ export function mergeWhitelist(system: string[] | null | undefined, user: string
   return out
 }
 
+/** 合并单个词表：系统在前、本地补充在后，去重去空 */
+function mergeWords(system: unknown, user: unknown): string[] {
+  return mergeWhitelist(
+    Array.isArray(system) ? system as string[] : [],
+    Array.isArray(user) ? user as string[] : [],
+  )
+}
+
+/** 合并资金动作词库：系统基线 + 本地补充，两列各自并集 */
+export function mergeSettlement(system: any, user: any): SettlementSeeds {
+  return {
+    consumeRepay: mergeWords(system?.consumeRepay, user?.consumeRepay),
+    keep: mergeWords(system?.keep, user?.keep),
+  }
+}
+
 async function fetchJson(url: string): Promise<unknown | null> {
   const res = await fetch(url)
   if (res.status === 404) return null
@@ -57,17 +80,20 @@ async function fetchJson(url: string): Promise<unknown | null> {
 
 export async function loadSeeds(): Promise<Seeds> {
   if (_cached) return _cached
-  const [kws, userKws, chans, fams, userFams] = await Promise.all([
+  const [kws, userKws, chans, fams, userFams, stl, userStl] = await Promise.all([
     fetchJson('/seeds/keywords.json'),
     fetchJson('/seeds/keywords.user.json'),
     fetchJson('/seeds/channels.json'),
     fetchJson('/seeds/family_accounts.json'),
     fetchJson('/seeds/family_accounts.user.json'),
+    fetchJson('/seeds/settlements.json'),
+    fetchJson('/seeds/settlements.user.json'),
   ])
   _cached = {
     keywords: mergeKeywordTrees((kws ?? {}) as KeywordTree, (userKws ?? {}) as KeywordTree),
     channels: new Set((chans as string[] | null) ?? []),
     whitelist: mergeWhitelist(fams as string[] | null, userFams as string[] | null),
+    settlement: mergeSettlement(stl, userStl),
   }
   return _cached
 }

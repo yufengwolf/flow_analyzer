@@ -409,7 +409,6 @@ const DICT: Record<string, Partial<Record<Lang, string>>> = {
   "存疑·待核实": { en: "Needs review · pending" },
   "存疑·已核实": { en: "Needs review · reviewed" },
   "银行支出未找到平台对应": { en: "Bank expense with no matching platform record" },
-  "银行收入无平台承载（如工资）": { en: "Bank income with no platform record (e.g. salary)" },
   "退款未找到原单，保留为独立退款": { en: "Refund with no matching order, kept as standalone" },
   "存疑默认不影响计入，请人工核实": { en: "Needs review does not affect counting by default; please verify manually" },
   "确认该存疑属实，保留人工结论": { en: "Confirm this flag is valid and keep the manual conclusion" },
@@ -419,6 +418,13 @@ const DICT: Record<string, Partial<Record<Lang, string>>> = {
   "已确认存疑属实": { en: "Confirmed as valid" },
   "已标记存疑误报": { en: "Marked as false positive" },
   "存疑人工确认": { en: "Review resolved" },
+  // 消费信贷清偿（信用卡 / 花呗 / 白条 / 月付还款）
+  "消费信贷还款·已忽略": { en: "Credit repayment · ignored" },
+  "消费信贷还款·不计收支": { en: "Credit repayment · not counted" },
+  "撤销清偿标记": { en: "Undo settlement mark" },
+  "撤销标记": { en: "Undo mark" },
+  "撤销消费信贷还款标记，恢复原分类并重新计入收支": { en: "Undo the credit-repayment mark, restore the original category and count it again" },
+  "已撤销清偿标记，恢复计入": { en: "Settlement mark undone; counting restored" },
   // 报表范围与图表粒度
   "统计范围": { en: "Period" },
   "最近一年": { en: "Latest year" },

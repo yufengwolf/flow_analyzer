@@ -15,6 +15,7 @@ const seedsPlugin = () => ({
       for (const f of [
         'keywords.json', 'keywords.user.json',
         'channels.json', 'family_accounts.json', 'family_accounts.user.json',
+        'settlements.json', 'settlements.user.json',
       ]) {
         const from = resolve(src, f)
         if (existsSync(from)) cpSync(from, resolve(dst, f))

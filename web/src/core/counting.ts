@@ -7,11 +7,13 @@
 //   __refund_snapshot 平台快照「已全额退款」
 //   __cross_dedup    跨平台重复
 //   __internal_transfer 家人内部往来
+//   __settlement     消费信贷还款（对应消费已在平台计入，本行是清偿）
 //   __not_counted    解析层判定的状态无效 / 原始不计收支
 // isCounted() 是报表 / 图表 / 洞察共同过滤的单一真相来源。
 
 import type { LedgerEntry } from './types'
 import { isRefundRole } from './parsers/shared/rules'
+import { isSettlementRole } from './parsers/shared/settlement'
 
 interface RefundMeta {
   applied?: boolean
@@ -46,6 +48,9 @@ export function isCounted(entry: LedgerEntry): boolean {
   // 家人内部往来：不计入；撤销后恢复
   const internal = raw.__internal_transfer as { applied?: boolean; restored?: boolean } | undefined
   if (internal?.applied && !internal.restored) return false
+
+  // 消费信贷清偿（信用卡/花呗/白条/月付还款）：对应消费已在平台计过，本行不计入；撤销后恢复
+  if (isSettlementRole(raw)) return false
 
   // 平台快照「已全额退款」：原金额保留仅供追溯，不计收支
   const snapshot = raw.__refund_snapshot as { kind?: string } | undefined

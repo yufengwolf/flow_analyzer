@@ -9,6 +9,7 @@ import {
 import { markEntry, markEntries, restoreEntry } from '@/core/audit'
 import { restoreCrossDedup } from '@/core/crossDedupe'
 import { restoreInternalTransfer } from '@/core/internalTransfer'
+import { restoreSettlement, settlementMetaOf } from '@/core/settlement'
 import { reviewOf, resolveReview } from '@/core/review'
 import { isCounted } from '@/core/counting'
 import { sourceLabel } from '@/core/parsers/registry'
@@ -54,8 +55,8 @@ function directionClass(r: LedgerEntry): string {
 }
 
 // 所有「不进收支但必须保留用于对账」的行都要有可见原因标记。
-// 优先级：人工 > 内部转账归一 > 跨平台去重 > 退款对账 > 0 元 > 白名单 / 状态忽略 > 转账。
-type MarkKind = 'manual' | 'transfer' | 'dedup' | 'net' | 'refund' | 'zero' | 'whitelist' | 'status' | 'transfer-dir' | 'ignore' | 'review'
+// 优先级：人工 > 存疑 > 消费信贷清偿 > 内部转账归一 > 跨平台去重 > 退款对账 > 0 元 > 白名单 / 状态忽略 > 转账。
+type MarkKind = 'manual' | 'review' | 'settle' | 'transfer' | 'dedup' | 'net' | 'refund' | 'zero' | 'whitelist' | 'status' | 'transfer-dir' | 'ignore'
 interface RowMark { kind: MarkKind; text: string; full: string; tone: string }
 
 function parseRaw(r: LedgerEntry): Record<string, any> {
@@ -75,7 +76,6 @@ function getRowMark(r: LedgerEntry): RowMark | null {
   if (review && typeof review === 'object') {
     const reasonText: Record<string, string> = {
       'bank-unmatched': '银行支出未找到平台对应',
-      'bank-income': '银行收入无平台承载（如工资）',
       'refund-unmatched': '退款未找到原单，保留为独立退款',
     }
     const why = reasonText[review.reason] || review.reason
@@ -83,6 +83,15 @@ function getRowMark(r: LedgerEntry): RowMark | null {
       return { kind: 'review', text: '存疑·已核实', full: `${why}；人工确认：${review.decision === 'dismissed' ? '标记误报' : '确认属实'}${review.note ? ' · ' + review.note : ''}`, tone: 'text-muted' }
     }
     return { kind: 'review', text: '存疑·待核实', full: `${why}；存疑默认不影响计入，请人工核实`, tone: 'text-amber' }
+  }
+  const settle = settlementMetaOf(r)
+  if (settle && settle.applied && !settle.restored) {
+    return {
+      kind: 'settle',
+      text: `消费信贷还款·已忽略`,
+      full: `摘要命中「${settle.word}」（${settle.field}）：对应消费已在平台计入支出，本行只是清偿，不计收支也不存疑`,
+      tone: 'text-blue',
+    }
   }
   const tf = raw.__internal_transfer
   if (tf && typeof tf === 'object' && (tf as any).applied) {
@@ -376,6 +385,14 @@ export default function LedgerPage() {
           ) : mark?.kind === 'manual' ? (
             <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销标记为处理前方向')} onClick={async () => { await restoreEntry(r.id); setMsg(t('已撤销人工标记')); await reloadKeepingExpanded() }}>
               <Undo2 size={13} />{t('撤销')}
+            </button>
+          ) : mark?.kind === 'settle' ? (
+            <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销消费信贷还款标记，恢复原分类并重新计入收支')} onClick={async () => {
+              await restoreSettlement(r.id)
+              setMsg(t('已撤销清偿标记，恢复计入'))
+              await reloadKeepingExpanded()
+            }}>
+              <Undo2 size={13} />{t('撤销标记')}
             </button>
           ) : mark?.kind === 'transfer' ? (
             <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销内部转账归一，恢复银行原始对方户名与方向')} onClick={async () => {
