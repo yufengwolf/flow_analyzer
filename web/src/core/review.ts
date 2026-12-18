@@ -1,26 +1,26 @@
 // 存疑标记 —— 阶段二全库聚合的最后一步（ARCHITECTURE.md §4.2）。
 //
-// 定位：银行卡是**补充通道**，业务语义由平台承载。平台适配器只覆盖大平台，
-// 小平台 / 线下 / 工资入账无法逐一接入。因此银行流水若找不到平台对应，
-// 不能默认它是"已归类清楚的正常收支"，而应打一个存疑标记，供后续聚合参考。
+// 定位：银行卡是**补充通道**，平台是主通道。存疑的真实语义不是"银行行没配上平台"，
+// 而是"平台侧本该有一笔，却没对上"。所以只有银行行文本明确标注了**当前已支持平台**
+// （支付宝 / 微信·财付通 / 京东）才存疑；工资、线下刷卡、未支持平台
+// （叮咚 / 拼多多 / 美团 / 抖音）都是唯一记录，准确，不存疑。
+// 收入同样适用：真实账单里支付宝 / 财付通退款会入账到银行卡，标注了平台就没对上。
 //
 // 三条正交轴之外的**第四条正交轴**：只写 raw_json.__review，
 // 不改 direction、不改 category/amount、不进 isCounted()。
-// 即"存疑默认不影响计入"——工资走银行卡、线下消费走银行卡都没有平台对应，
-// 一律忽略会系统性少计；存疑的代价应该只是多一次人工核实。
+// 即"存疑默认不影响计入"——代价只是多一次人工核实，不漏记真实收支。
 //
 // 幂等：pending 且 reason 一致则保留原 at；成功去重 / 配对后自动清除 pending；
 // 人工 resolved 永久保留，不自动改写。
 //
 // 触发的两种 reason：
-//   bank-unmatched    银行支出未找到平台对应
+//   bank-unmatched    银行行文本命中已支持平台，但未找到平台对应
 //   refund-unmatched  退款未找到原单（独立退款）
-// 银行收入（工资等）不再存疑：银行本就是收入的承载方，不由平台代理；
 // 消费信贷还款（信用卡/花呗/白条/月付）自带 __settlement 解释，也不存疑。
 
 import { getDB, type FlowDB } from './storage'
 import { logChange } from './audit'
-import { isBankSource } from './parsers/registry'
+import { isBankSource, supportedPlatformOfText } from './parsers/registry'
 import { isRefundRole } from './parsers/shared/rules'
 import { isSettlementRole } from './parsers/shared/settlement'
 import type { LedgerEntry } from './types'
@@ -33,6 +33,8 @@ export interface ReviewMeta {
   state: ReviewState
   reason: ReviewReason
   matchedBy?: string
+  /** 银行行命中的已支持平台；bank-unmatched 专用，供 UI 精确展示 */
+  platform?: string
   detail?: string
   at: string
   by?: string
@@ -70,9 +72,9 @@ function asMeta(v: unknown): ReviewMeta | null {
 /**
  * 判定该行是否存疑。返回 null 表示"已有别的解释 / 不该存疑"。
  * 顺序体现优先级：已去重 / 内部转账 / 无效 / 退款已配对 都不再存疑；
- * 独立退款优先于银行收入（更具体）。
+ * 独立退款优先于银行行平台标注（更具体）。
  */
-function decideReason(e: LedgerEntry, raw: Record<string, unknown>): { reason: ReviewReason; detail: string } | null {
+function decideReason(e: LedgerEntry, raw: Record<string, unknown>): { reason: ReviewReason; detail: string; platform?: string } | null {
   const dedup = raw.__cross_dedup as { applied?: boolean; restored?: boolean } | undefined
   if (dedup?.applied && !dedup.restored) return null
   const internal = raw.__internal_transfer as { applied?: boolean; restored?: boolean } | undefined
@@ -94,12 +96,18 @@ function decideReason(e: LedgerEntry, raw: Record<string, unknown>): { reason: R
 
   // 平台行自带业务语义，不参与"银行补充通道"的存疑判定
   if (!isBankSource(e.source)) return null
-  // 银行收入（工资 / 报销 / 理财入账）不由平台承载，是正常入账，不存疑。
-  // 只对银行支出且找不到平台对应标记存疑。
-  if (e.direction !== 'expense') return null
+  // 银行行（支出或收入）只有文本明确标注了「当前已支持平台」才存疑：
+  // 真实账单里支付宝 / 财付通退款也会入账，同样需要平台侧对账。
+  // 未标注平台（线下刷卡 / 工资）或只提到未支持平台（叮咚 / 拼多多 / 抖音）的记录唯一，不存疑。
+  const text = [
+    raw['交易摘要'], raw['摘要'], raw['对手信息'], raw['交易附言'],
+    e.counterparty, e.description, e.raw_category, e.status,
+  ].map(v => String(v ?? '')).join(' ')
+  const platform = supportedPlatformOfText(text)
+  if (!platform) return null
 
   const detail = String(raw['交易摘要'] ?? raw['摘要'] ?? e.description ?? '')
-  return { reason: 'bank-unmatched', detail }
+  return { reason: 'bank-unmatched', detail, platform: platform.label }
 }
 
 /** 写回 __review 到 raw_json（只动这一个字段，原始账单列与其它元数据不变） */
@@ -138,6 +146,7 @@ export async function reconcileReview(): Promise<ReviewResult> {
         state: 'pending',
         reason: decided.reason,
         matchedBy: 'aggregate-scan',
+        platform: decided.platform,
         detail: decided.detail,
         at: now(),
       })

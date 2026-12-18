@@ -77,10 +77,12 @@ function getRowMark(r: LedgerEntry): RowMark | null {
   const review = reviewOf(r)
   if (review && typeof review === 'object') {
     const reasonText: Record<string, string> = {
-      'bank-unmatched': '银行支出未找到平台对应',
+      'bank-unmatched': '银行账单疑似平台扣款，未找到平台对应',
       'refund-unmatched': '退款未找到原单，保留为独立退款',
     }
-    const why = reasonText[review.reason] || review.reason
+    const why = review.reason === 'bank-unmatched' && review.platform
+      ? `银行账单疑似${review.platform}扣款，未找到平台对应`
+      : (reasonText[review.reason] || review.reason)
     const cands = fundingCandidatesOf(r)?.candidates || []
     const clue = cands.length
       ? `；疑似混合支付订单 ${cands.length} 笔：` + cands.map(c => `${c.source} ¥${Number(c.amount).toFixed(2)} ${formatDateTime(c.occurred_at)}`).join('、') + '（仅查单线索，未自动抵消）'

@@ -39,10 +39,10 @@ INSERT INTO app_meta VALUES ('fingerprint_alg','fingerprint-v2');
 def review(reason):
     return {'state':'pending','reason':reason,'matchedBy':'aggregate-scan','detail':'test','at':'2026-01-01 00:00:00'}
 rows = [
- ('2026-01-01 10:00:00', 120, 'expense', 'icbc', '商户A', 'POS消费', '日常购物', '本人',
-   json.dumps({'交易摘要':'POS消费','__review':review('bank-unmatched')}, ensure_ascii=False, separators=(',',':'))),
- ('2026-01-02 10:00:00', 300, 'expense', 'abc', '商户B', '线下消费', '日常购物', '本人',
-   json.dumps({'交易摘要':'POS消费','__review':review('bank-unmatched')}, ensure_ascii=False, separators=(',',':'))),
+ ('2026-01-01 10:00:00', 120, 'expense', 'icbc', '支付宝', '快捷支付', '日常购物', '本人',
+   json.dumps({'交易摘要':'支付宝快捷支付','__review':review('bank-unmatched')}, ensure_ascii=False, separators=(',',':'))),
+ ('2026-01-02 10:00:00', 300, 'expense', 'abc', '财付通', '快捷支付', '日常购物', '本人',
+   json.dumps({'交易摘要':'财付通快捷支付','__review':review('bank-unmatched')}, ensure_ascii=False, separators=(',',':'))),
  ('2026-01-03 10:00:00', 88, 'income', 'alipay', '退款商户', '退款成功', 'ignore', '本人',
    json.dumps({'交易状态':'退款成功','__refund_role':'refund','__refund_applied':{'applied':True,'action':'standalone'},'__review':review('refund-unmatched')}, ensure_ascii=False, separators=(',',':'))),
  ('2026-01-04 10:00:00', 66, 'expense', 'wechat', '便利店', '购物', '日常购物', '本人', '{}'),

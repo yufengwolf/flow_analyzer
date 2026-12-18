@@ -23,6 +23,15 @@ export function logChange(_db, args) { (globalThis.__RV_CHANGES__ ||= []).push(a
 `)
 const registryStub = stub('registry.mjs', `
 export function isBankSource(source) { return source === 'icbc' || source === 'abc' }
+const HINTS = [
+  { re: /支付宝/, label: '支付宝' },
+  { re: /微信|财付通/, label: '微信' },
+  { re: /京东/, label: '京东' },
+]
+export function supportedPlatformOfText(text) {
+  for (const h of HINTS) if (h.re.test(text)) return { key: h.label, label: h.label }
+  return null
+}
 `)
 const rulesStub = stub('rules.mjs', `
 export function isRefundRole(raw) { return raw && raw.__refund_role === 'refund' }
@@ -74,14 +83,19 @@ try {
   }
 
   const rows = [
-    row(1, 'icbc', 'expense', { '交易摘要': 'POS消费' }),                    // 银行支出 → bank-unmatched
-    row(2, 'abc', 'income', { '摘要': '工资' }),                             // 银行收入 → 不存疑（收入不由平台承载）
+    row(1, 'icbc', 'expense', { '交易摘要': '支付宝快捷支付' }),              // 银行支出命中支付宝 → bank-unmatched
+    row(2, 'abc', 'income', { '摘要': '工资' }),                             // 银行收入无平台标注 → 不存疑
     row(3, 'alipay', 'income', { __refund_role: 'refund', __refund_applied: { action: 'standalone' } }), // 独立退款 → refund-unmatched
     row(4, 'wechat', 'expense', { '商品': '便利店' }),                        // 平台行 → 不存疑
     row(5, 'icbc', 'expense', { __cross_dedup: { applied: true } }),          // 已去重 → 不存疑
     row(6, 'icbc', 'income', { __refund_role: 'refund', __refund_applied: { applied: true, action: 'net' } }), // 已配对退款 → 不存疑
     row(7, 'alipay', 'income', { __refund_role: 'refund', __refund_applied: { action: 'standalone' } }, 'ignore'), // 独立退款本身 category=ignore，仍须标 refund-unmatched
     row(8, 'icbc', 'expense', { '交易摘要': '信用卡还款', __settlement: { kind: 'consume-repay', applied: true } }, 'ignore'), // 消费信贷还款 → 不存疑
+    row(9, 'icbc', 'expense', { '交易摘要': 'POS消费' }),                    // 线下刷卡无平台标注 → 不存疑
+    row(10, 'abc', 'income', { '对手信息': '财付通退款' }),                   // 银行收入命中微信 → bank-unmatched
+    row(11, 'icbc', 'expense', { '对手信息': '京东商城平台商户' }),           // 京东银行支出 → bank-unmatched
+    row(12, 'abc', 'expense', { '交易附言': '财付通-微信支付-叮咚买菜' }),     // 叮咚买菜走微信通道 → 标注平台，存疑
+    row(13, 'icbc', 'expense', { '交易摘要': '美团外卖' }),                  // 未支持平台关键词 → 不存疑
   ]
 
   globalThis.__RV_CHANGES__ = []
@@ -102,25 +116,32 @@ try {
     async save() {},
   }
 
-  // ===== 首次扫描：银行支出 + 独立退款(2笔) 共标 3 次 =====
+  // ===== 首次扫描：命中平台的银行行(4笔) + 独立退款(2笔) 共标 6 次 =====
   const first = await reconcileReview()
-  assert.equal(first.marked, 3, '银行支出 + 独立退款(2笔含 ignore 分类)共标 3 次')
+  assert.equal(first.marked, 6, '支付宝/微信收入/京东/微信通道 + 独立退款(2笔) 共标 6 次')
   assert.equal(first.cleared, 0)
-  assert.equal(reviewOf(rows[0]).reason, 'bank-unmatched', '银行支出未匹配')
-  assert.equal(reviewOf(rows[1]), null, '银行收入（工资）不再存疑')
+  assert.equal(reviewOf(rows[0]).reason, 'bank-unmatched', '银行支出命中支付宝 → 存疑')
+  assert.equal(reviewOf(rows[0]).platform, '支付宝', '存疑元数据带命中平台')
+  assert.equal(reviewOf(rows[1]), null, '银行收入无平台标注不存疑')
   assert.equal(reviewOf(rows[2]).reason, 'refund-unmatched', '独立退款未找到原单')
   assert.equal(reviewOf(rows[6]).reason, 'refund-unmatched', 'ignore 分类的独立退款仍标存疑')
   assert.equal(reviewOf(rows[3]), null, '平台行不存疑')
   assert.equal(reviewOf(rows[4]), null, '已去重银行行不存疑')
   assert.equal(reviewOf(rows[5]), null, '已配对退款不存疑')
   assert.equal(reviewOf(rows[7]), null, '消费信贷还款自带解释，不存疑')
+  assert.equal(reviewOf(rows[8]), null, '线下 POS 无平台标注不存疑')
+  assert.equal(reviewOf(rows[9]).reason, 'bank-unmatched', '银行收入命中财付通 → 存疑')
+  assert.equal(reviewOf(rows[9]).platform, '微信', '财付通归一为微信')
+  assert.equal(reviewOf(rows[10]).reason, 'bank-unmatched', '京东支出存疑')
+  assert.equal(reviewOf(rows[11]).reason, 'bank-unmatched', '叮咚买菜经微信通道 → 标注平台，存疑')
+  assert.equal(reviewOf(rows[12]), null, '美团未支持平台不存疑')
   assert.equal(reviewOf(rows[0]).state, 'pending')
 
   // ===== 幂等：再次扫描不新增，at 不变 =====
   const at1 = reviewOf(rows[0]).at
   const second = await reconcileReview()
   assert.equal(second.marked, 0, '重复扫描不再新增标记')
-  assert.equal(second.preserved, 3, '已标记行被保留')
+  assert.equal(second.preserved, 6, '已标记行被保留')
   assert.equal(reviewOf(rows[0]).at, at1, '幂等保留原 at')
 
   // ===== 默认不影响计入：存疑行照常计入 =====
@@ -135,6 +156,15 @@ try {
   const third = await reconcileReview()
   assert.equal(third.cleared, 1, '已被去重的银行行存疑自动清除')
   assert.equal(reviewOf(rows[0]), null)
+
+  // ===== 自动消解：平台标注消失（如重导后文本变化）→ pending 清除 =====
+  const r10 = JSON.parse(rows[10].raw_json)
+  delete r10['对手信息']
+  r10['交易摘要'] = 'POS消费'
+  rows[10].raw_json = JSON.stringify(r10)
+  const clearedNoPlatform = await reconcileReview()
+  assert.equal(clearedNoPlatform.cleared, 1, '不再标注平台的银行行存疑自动清除')
+  assert.equal(reviewOf(rows[10]), null)
 
   // ===== 人工确认：confirmed / dismissed 只作用于 pending =====
   const ok = await resolveReview(3, 'dismissed', '其实是已退款的重复行')

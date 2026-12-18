@@ -402,13 +402,13 @@ const DICT: Record<string, Partial<Record<Lang, string>>> = {
   "撤销归一": { en: "Undo normalization" },
   "内部转账归一：与对面白名单账户流水配对，渠道对方名已替换": { en: "Internal transfer normalized: matched with the whitelisted counterparty's opposite entry; channel name replaced" },
   "确定撤销这笔内部转账归一？对方户名和方向会恢复，可能重新计入收支。": { en: "Undo this internal transfer normalization? The original counterparty and direction return and may count again." },
-  // 存疑标记（银行卡补充通道 / 独立退款）
+  // 存疑标记（平台为主 / 银行卡补充：只有标注已支持平台的银行行才存疑）
+  "银行账单疑似平台扣款，未找到平台对应": { en: "Bank entry appears to be a platform charge, but no matching platform record was found" },
   "存疑": { en: "Needs review" },
   "待核实": { en: "Pending" },
   "已核实": { en: "Reviewed" },
   "存疑·待核实": { en: "Needs review · pending" },
   "存疑·已核实": { en: "Needs review · reviewed" },
-  "银行支出未找到平台对应": { en: "Bank expense with no matching platform record" },
   "退款未找到原单，保留为独立退款": { en: "Refund with no matching order, kept as standalone" },
   "存疑默认不影响计入，请人工核实": { en: "Needs review does not affect counting by default; please verify manually" },
   "确认该存疑属实，保留人工结论": { en: "Confirm this flag is valid and keep the manual conclusion" },
