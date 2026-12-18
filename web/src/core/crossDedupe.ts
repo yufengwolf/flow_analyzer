@@ -31,6 +31,14 @@
 //      前三轮「一对一」对不上时，若银行支出金额 == 同卡尾号 + 短时间窗内多条平台
 //      「收/支=支出」原始金额之和（2~8 笔），判为同一笔，只忽略银行那条合并扣款。
 //      金额必须是「账单原始金额」而非净额化后的 amount；组合至少 2 笔，且只在强锚点下启用。
+//   7. 招行 PDF 只有记账日期（occurred_at 固定 00:00:00），平台账单有真实时分秒，
+//      按秒差会把同日同卡的真实扣款全挡掉。这类行改用「同日」时间闸门（dateOnly），
+//      但仍强制同卡尾号 + 金额分位桶 / 同卡尾号 + 小额容差，摘要兜底不参与日级匹配。
+//      满减容差绝对上限仍是 5 元，比例上限放宽到 15%（真实账单 ¥44→¥49 达 11.36%）。
+//      仅 cmb 且时间为 00:00:00 的支出行生效（收入多为「银联代付」同名转入，不参与），
+//      其它银行仍走 4 小时窗口。
+//   8. 一条平台明细只能解释一条银行行（usedPlatformIds）；日级 + 容差下必须显式占用，
+//      否则同日两笔银行扣款会反复命中同一笔平台消费。
 
 import { getDB, type FlowDB } from './storage'
 import { logChange } from './audit'
@@ -60,6 +68,12 @@ export const DEDUPE_WINDOW_SECONDS = 4 * 3600
  */
 export const AMOUNT_TOLERANCE_CENTS = 500
 const TOLERANCE_MAX_RATIO = 0.05
+/**
+ * 招行日级匹配的满减比例上限：真实账单里 ¥44→¥49（11.36%）、¥36.9→¥39.9（8.13%）
+ * 都是同日同卡尾号 2967 的支付宝云闪付满减，5% 比例会漏掉。
+ * 绝对上限仍是 5 元，且必须同卡尾号；不放宽到无锚点的摘要兜底路径。
+ */
+const DAY_LEVEL_TOLERANCE_RATIO = 0.15
 
 /**
  * 合并扣款子集和匹配窗口：银行「一笔 = 平台多笔之和」时，平台各明细几乎同时发生。
@@ -80,6 +94,8 @@ interface DedupeMeta {
   originalSubcategory: string
   matchedBy?: 'funding' | 'summary' | 'funding-near' | 'merged'
   fundingKey?: string
+  /** 日级匹配：银行账单只有日期无时分秒，时间闸门按同日判断 */
+  dayLevel?: true
   /** 金额容差匹配时，平台金额 - 银行金额（分） */
   amountDeltaCents?: number
   /** 合并扣款：银行这一笔对应平台哪几条明细（id 列表） */
@@ -130,6 +146,25 @@ function fundingKeyOf(e: LedgerEntry, raw: Record<string, unknown>): string {
     .map(v => String(v ?? '')).filter(Boolean).join(' ')
   if (!payment) return ''
   return fundingKey(parseFundingFromPayment(payment))
+}
+
+/**
+ * 招行 PDF 只给记账日期，适配器写入的 occurred_at 固定 00:00:00。
+ * 只有这类「日期精度」行才把时间闸门改成同日；工行/农行有时分的流水仍走秒级窗口。
+ */
+function isDateOnlyBank(e: LedgerEntry): boolean {
+  return e.source === 'cmb' && /(?:[T ])00:00:00$/.test(String(e.occurred_at || ''))
+}
+
+/** 同一天返回 0（供诊断/展示），不同天返回 Infinity（闸门不通过）。 */
+function sameDaySeconds(bank: LedgerEntry, candidate: LedgerEntry): number {
+  return String(bank.occurred_at || '').slice(0, 10) === String(candidate.occurred_at || '').slice(0, 10)
+    ? 0 : Infinity
+}
+
+/** 时间闸门：日级行按同日，其余按秒差（4 小时）。 */
+function timeGapSeconds(bank: LedgerEntry, bankTime: number, candidate: LedgerEntry, dayLevel: boolean): number {
+  return dayLevel ? sameDaySeconds(bank, candidate) : Math.abs(epoch(candidate.occurred_at) - bankTime) / 1000
 }
 
 function setMeta(db: FlowDB, entry: LedgerEntry, raw: Record<string, unknown>, meta: DedupeMeta | null): void {
@@ -230,7 +265,7 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
 
   // 合并扣款候选索引：按「卡尾号」分组的平台原始支出行（用 raw 金额，非净额）。
   // 只对带强锚点的行建索引；时间过滤在匹配时做。
-  const mergeIndex = new Map<string, { entry: LedgerEntry; cents: number; time: number }[]>()
+  const mergeIndex = new Map<string, { entry: LedgerEntry; cents: number; time: number; date: string }[]>()
   for (const e of all) {
     if (!Number.isFinite(epoch(e.occurred_at)) || !(Number(e.amount) > 0)) continue
     if (!isPlatformSource(e.source)) continue
@@ -241,7 +276,7 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
     const cents = rawCentsOf(e, er)
     if (cents <= 0) continue
     const arr = mergeIndex.get(key) ?? []
-    arr.push({ entry: e, cents, time: epoch(e.occurred_at) })
+    arr.push({ entry: e, cents, time: epoch(e.occurred_at), date: String(e.occurred_at).slice(0, 10) })
     mergeIndex.set(key, arr)
   }
 
@@ -251,6 +286,10 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
   const BANK_DIRECTIONS = new Set<LedgerEntry['direction']>(['expense', 'income'])
   const banks = all.filter(e =>
     isBankSource(e.source) && BANK_DIRECTIONS.has(e.direction) && !isAssetTransferRole(rawOf(e)))
+
+  // 一条平台明细只能解释一条银行行。秒级窗口下重复概率低，日级 + 满减容差下
+  // 必须显式占用，否则同一笔平台消费会被同日两笔银行流水反复命中。
+  const usedPlatformIds = new Set<number>()
 
   for (const bank of banks) {
     const raw = rawOf(bank)
@@ -270,6 +309,11 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
 
     const cents = Math.round(Number(bank.amount) * 100)
     const bankTime = epoch(bank.occurred_at)
+    const dayLevel = isDateOnlyBank(bank)
+    const bankDate = String(bank.occurred_at).slice(0, 10)
+    // 招行收入行多为「银联代付」同名转入，日级 + 金额容差下会误配同日平台消费。
+    // 日级匹配只处理平台扣款（expense）；平台退款入账仍由秒级窗口的其它银行处理。
+    if (dayLevel && bank.direction !== 'expense') continue
     let best: LedgerEntry | null = null
     let bestDiff = Infinity
     let bestBy: DedupeMeta['matchedBy'] = 'summary'
@@ -284,18 +328,21 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
       const exact = bucket.get(cents) ?? []
       if (bankFunding) {
         for (const c of exact) {
+          if (usedPlatformIds.has(c.id)) continue
           const cFunding = fundingKeyOf(c, rawOf(c))
           if (!cFunding || cFunding !== bankFunding) continue
-          const diff = Math.abs(epoch(c.occurred_at) - bankTime) / 1000
+          const diff = timeGapSeconds(bank, bankTime, c, dayLevel)
           if (diff <= DEDUPE_WINDOW_SECONDS && diff < bestDiff) {
             best = c; bestDiff = diff; bestBy = 'funding'; bestKey = bankFunding; bestDelta = 0
             bestPlatform = platformLabel(c.source)
           }
         }
       }
-      // 第二轮：同金额 + 摘要/对手关键词 → 对应平台 + 时间窗（无尾号时兜底，绝不用金额容差）
-      if (!best && textInfo) {
+      // 第二轮：同金额 + 摘要/对手关键词 → 对应平台 + 时间窗（无尾号时兜底，绝不用金额容差）。
+      // 日级匹配不做摘要兜底：招行「银联在线支付」这类泛词覆盖面太广，必须同卡尾号。
+      if (!best && textInfo && !dayLevel) {
         for (const c of exact) {
+          if (usedPlatformIds.has(c.id)) continue
           if (!textInfo.sources.some(s => String(c.source).toLowerCase() === s.toLowerCase())) continue
           const diff = Math.abs(epoch(c.occurred_at) - bankTime) / 1000
           if (diff <= DEDUPE_WINDOW_SECONDS && diff < bestDiff) {
@@ -307,14 +354,15 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
       // 第三轮：仅同卡尾号强锚点下，允许红包抵扣造成的小额金额差（≤5 元且 ≤5%）
       // 只在精确金额没命中时才跑，且候选必须与银行同尾号，摘要兜底绝不参与。
       if (!best && bankFunding) {
-        const capByRatio = Math.round(cents * TOLERANCE_MAX_RATIO)
+        const capByRatio = Math.round(cents * (dayLevel ? DAY_LEVEL_TOLERANCE_RATIO : TOLERANCE_MAX_RATIO))
         const tol = Math.min(AMOUNT_TOLERANCE_CENTS, capByRatio)
         for (const cCents of centsInRange(centsKeys, cents - tol, cents + tol)) {
           if (cCents === cents) continue // 精确桶已扫过
           for (const c of bucket.get(cCents) ?? []) {
+            if (usedPlatformIds.has(c.id)) continue
             const cFunding = fundingKeyOf(c, rawOf(c))
             if (!cFunding || cFunding !== bankFunding) continue
-            const diff = Math.abs(epoch(c.occurred_at) - bankTime) / 1000
+            const diff = timeGapSeconds(bank, bankTime, c, dayLevel)
             if (diff <= DEDUPE_WINDOW_SECONDS && diff < bestDiff) {
               best = c; bestDiff = diff; bestBy = 'funding-near'; bestKey = bankFunding
               bestDelta = cCents - cents; bestPlatform = platformLabel(c.source)
@@ -328,13 +376,19 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
       if (!best && bankFunding && bank.direction === 'expense') {
         const bankCents = rawCentsOf(bank, raw)
         const pool = (mergeIndex.get(bankFunding) ?? [])
-          .filter(c => Math.abs(c.time - bankTime) / 1000 <= MERGE_WINDOW_SECONDS)
+          .filter(c => dayLevel ? c.date === bankDate : Math.abs(c.time - bankTime) / 1000 <= MERGE_WINDOW_SECONDS)
         // 子集和 DP 要求候选规模可控；按时间接近度排序后取前 40 条。
         pool.sort((a, b) => Math.abs(a.time - bankTime) - Math.abs(b.time - bankTime))
         const picked = subsetSumCents(pool.slice(0, 40).map(c => c.cents), bankCents)
         if (picked) {
           const chosen = picked.map(i => pool.slice(0, 40)[i])
-          const matchDiff = Math.max(...chosen.map(c => Math.abs(c.time - bankTime) / 1000))
+          if (chosen.some(c => usedPlatformIds.has(c.entry.id))) {
+            picked.length = 0 // 复用已解释的平台明细，不能重复解释另一笔银行扣款
+          }
+        }
+        if (picked && picked.length) {
+          const chosen = picked.map(i => pool.slice(0, 40)[i])
+          const matchDiff = dayLevel ? 0 : Math.max(...chosen.map(c => Math.abs(c.time - bankTime) / 1000))
           mergedHit = {
             ids: chosen.map(c => c.entry.id),
             diff: Math.round(matchDiff),
@@ -353,14 +407,20 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
 
     const isMerged = !best && !!mergedHit
     const platformId = isMerged ? mergedHit!.ids[0] : best!.id
+    for (const id of isMerged ? mergedHit!.ids : [best!.id]) usedPlatformIds.add(id)
     const platformSource = isMerged ? '' : best!.source
     const diffSeconds = isMerged ? mergedHit!.diff : Math.round(bestDiff)
+    // 日级闸门把 diff 归零用于比较，审计仍记录真实秒差，不掩盖账单事实。
+    const actualGapSeconds = dayLevel && !isMerged && Number.isFinite(bankTime)
+      ? Math.round(Math.abs(epoch(best!.occurred_at) - bankTime) / 1000)
+      : diffSeconds
     const platform = isMerged ? mergedHit!.platform : bestPlatform
     const newMeta: DedupeMeta = {
       applied: true, platform, platformSource, platformId,
-      diffSeconds, originalDirection: bank.direction,
+      diffSeconds: actualGapSeconds, originalDirection: bank.direction,
       originalCategory: bank.category, originalSubcategory: bank.subcategory,
       matchedBy: isMerged ? 'merged' : bestBy, fundingKey: bestKey || undefined,
+      dayLevel: dayLevel || undefined,
       amountDeltaCents: !isMerged && bestBy === 'funding-near' ? bestDelta : undefined,
       mergedPlatformIds: isMerged ? mergedHit!.ids : undefined,
     }
@@ -370,20 +430,23 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
     const amountNote = !isMerged && bestDelta !== 0
       ? `，金额相差 ¥${(Math.abs(bestDelta) / 100).toFixed(2)}（红包/优惠抵扣）`
       : ''
+    const gapNote = dayLevel
+      ? `招行账单只有日期无时分秒，按同日匹配（平台实际时间相差 ${actualGapSeconds} 秒）`
+      : `相差 ${diffSeconds} 秒`
     const reason = isMerged
-      ? `${platform}账单把这一笔拆成 ${mergedHit!.ids.length} 条明细，金额相加与银行扣款完全一致（相差 ${diffSeconds} 秒，同卡尾号），银行合并扣款为重复记录，忽略以免重复计入收支`
-      : `${platform}账单已有同金额交易（相差 ${diffSeconds} 秒${!isMerged && bestBy !== 'summary' ? '，银行卡尾号一致' : ''}${amountNote}），银行流水为重复记录，忽略以免重复计入收支`
+      ? `${platform}账单把这一笔拆成 ${mergedHit!.ids.length} 条明细，金额相加与银行扣款完全一致（${gapNote}，同卡尾号），银行合并扣款为重复记录，忽略以免重复计入收支`
+      : `${platform}账单已有同金额交易（${gapNote}${!isMerged && bestBy !== 'summary' ? '，银行卡尾号一致' : ''}${amountNote}），银行流水为重复记录，忽略以免重复计入收支`
     logChange(db, {
       action: 'cross_dedup', entry: bank,
       before: { direction: bank.direction, amount: Number(bank.amount), category: bank.category, subcategory: bank.subcategory },
       after: { direction: bank.direction, amount: Number(bank.amount), category: 'ignore', subcategory: '' },
       reason,
-      detail: JSON.stringify({ bankId: bank.id, platformId, platformSource, diffSeconds, matchedBy: isMerged ? 'merged' : bestBy, fundingKey: bestKey, mergedPlatformIds: isMerged ? mergedHit!.ids : undefined, amountDeltaCents: !isMerged && bestBy === 'funding-near' ? bestDelta : undefined }),
+      detail: JSON.stringify({ bankId: bank.id, platformId, platformSource, diffSeconds: actualGapSeconds, dayLevel: dayLevel || undefined, matchedBy: isMerged ? 'merged' : bestBy, fundingKey: bestKey, mergedPlatformIds: isMerged ? mergedHit!.ids : undefined, amountDeltaCents: !isMerged && bestBy === 'funding-near' ? bestDelta : undefined }),
     })
     dirty = true
     result.deduped++
     result.totalAmount += Number(bank.amount)
-    result.details.push({ bankId: bank.id, bankTime: bank.occurred_at, amount: Number(bank.amount), summary: String(raw['交易摘要'] ?? raw['摘要'] ?? ''), platform, platformId, diffSeconds, action: 'deduped' })
+    result.details.push({ bankId: bank.id, bankTime: bank.occurred_at, amount: Number(bank.amount), summary: String(raw['交易摘要'] ?? raw['摘要'] ?? ''), platform, platformId, diffSeconds: actualGapSeconds, action: 'deduped' })
   }
 
   if (dirty) await db.save()

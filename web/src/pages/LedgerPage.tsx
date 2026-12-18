@@ -69,6 +69,18 @@ function parseRaw(r: LedgerEntry): Record<string, any> {
   } catch { return {} }
 }
 
+/** 流水页「资金来源」列：优先 __funding_source（银行中文名+尾号），老库回退原始支付方式文本。 */
+function fundingSourceView(raw: Record<string, any>): { text: string; title: string } {
+  const marked = raw.__funding_source
+  if (marked && typeof marked === 'object' && marked.tail) {
+    const label = sourceLabel(String(marked.bankLabel || marked.bank || ''))
+    return { text: `${label}(${marked.tail})`, title: `${label} · ${marked.tail}` }
+  }
+  const payment = String(raw['收/付款方式'] || raw['支付方式'] || raw['付款方式'] || '')
+  if (payment) return { text: payment.length > 16 ? `${payment.slice(0, 16)}…` : payment, title: payment }
+  return { text: '-', title: '' }
+}
+
 function getRowMark(r: LedgerEntry): RowMark | null {
   const raw = parseRaw(r)
   const manual = raw.__manual_mark
@@ -378,6 +390,11 @@ export default function LedgerPage() {
   const showCategoryCol = viewDim !== 'category'
   const showOwnerCol = viewDim !== 'owner'
 
+  const renderFundingSourceCell = (r: LedgerEntry) => {
+    const v = fundingSourceView(parseRaw(r))
+    return <td className="text-muted text-xs truncate max-w-[120px]" title={v.title}>{v.text}</td>
+  }
+
   const renderEntryNote = (r: LedgerEntry) => {
     const mark = getRowMark(r)
     const split = fundingSplitOf(parseRaw(r))
@@ -670,6 +687,7 @@ export default function LedgerPage() {
                 <th className="w-[96px]">{t("归属人")}</th>
                 <th className="w-[150px]">{t("最后交易")}</th>
                 <th className="w-[200px]">{t("平台 / 说明")}</th>
+                <th className="w-[120px]">{t("资金来源")}</th>
                 <th className="w-[96px] text-right">{t("收入")}</th>
                 <th className="w-[96px] text-right">{t("支出")}</th>
                 <th className="w-[110px]">{t("分类")}</th>
@@ -693,6 +711,7 @@ export default function LedgerPage() {
                     <span className={`mr-1 ${directionClass(r)}`}>{t(formatDirection(r.direction))}</span>
                     {r.description || r.raw_category}
                   </td>
+                  {renderFundingSourceCell(r)}
                   <td data-col="income" className={`text-right font-mono ${amountClass(r, true)}`}>{isCreditSide(r) ? amount : '-'}</td>
                   <td data-col="expense" className={`text-right font-mono ${isCreditSide(r) ? 'text-muted' : amountClass(r, false)}`}>
                     {!isCreditSide(r) ? amount : '-'}
@@ -717,6 +736,7 @@ export default function LedgerPage() {
                 {showOwnerCol && <th className="w-[96px]">{t("归属人")}</th>}
                 <th className="w-[140px]">{t("最后交易")}</th>
                 <th className="w-[180px]">{t("平台 / 说明")}</th>
+                <th className="w-[120px]">{t("资金来源")}</th>
                 <th className="w-[96px] text-right">{t("收入")}</th>
                 <th className="w-[96px] text-right">{t("支出")}</th>
                 {showCategoryCol && <th className="w-[100px]">{t("分类")}</th>}
@@ -751,6 +771,7 @@ export default function LedgerPage() {
                       {showOwnerCol && <td className="text-xs text-muted truncate max-w-[96px]" title={g.owner}>{g.owner || '-'}</td>}
                       <td className="text-xs text-muted">{formatDateTime(g.last_time)}</td>
                       <td className="text-xs">{allSourceLabels(g.sources || g.source)}</td>
+                      <td></td>
                       <td className="text-right font-mono text-accent">
                         {g.income > 0 ? formatAmount(g.income) : <span className="text-muted">-</span>}
                       </td>
@@ -787,6 +808,7 @@ export default function LedgerPage() {
                           <span className={`mr-1 ${directionClass(r)}`}>{t(formatDirection(r.direction))}</span>
                           {r.description || r.raw_category}
                         </td>
+                        {renderFundingSourceCell(r)}
                         <td data-col="income" className={`text-right font-mono ${amountClass(r, true)}`}>{isCreditSide(r) ? amount : '-'}</td>
                         <td data-col="expense" className={`text-right font-mono ${isCreditSide(r) ? 'text-muted' : amountClass(r, false)}`}>
                           {!isCreditSide(r) ? amount : '-'}

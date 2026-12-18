@@ -30,7 +30,7 @@ CREATE TABLE app_meta (key TEXT PRIMARY KEY, value TEXT);
 INSERT INTO app_meta VALUES ('fingerprint_alg','fingerprint-v2');
 """)
 rows = [
- ('2025-12-05 10:00:00', 120, 'expense',  'alipay', '甲商店', '购物', '日常购物', '本人', '{}'),
+ ('2025-12-05 10:00:00', 120, 'expense',  'alipay', '甲商店', '购物', '日常购物', '本人', '{"__funding_source":{"bank":"cmb","bankLabel":"招商银行","tail":"2967"}}'),
  ('2025-12-20 10:00:00',  80, 'expense',  'wechat', '乙商店', '购物', '日常购物', '家人', '{}'),
  ('2026-01-05 10:00:00', 300, 'income',   'alipay', '甲公司', '工资', '收入所得', '本人', '{}'),
  ('2026-01-06 10:00:00', 150, 'expense',  'wechat', '甲商店', '购物', '日常购物', '本人', '{}'),
@@ -316,6 +316,7 @@ try {
       const c = [...tr.querySelectorAll('td')].map(x => x.textContent.trim());
       return {
         time: c[idx('最后交易')], cp: c[idx('对方账户')], owner: c[idx('归属人')], dir: c[idx('平台 / 说明')],
+        funding: c[idx('资金来源')],
         income: num(c[idx('收入')]), expense: num(c[idx('支出')]),
       };
     });
@@ -323,6 +324,8 @@ try {
   })()`)
   assert.ok(!detail.heads.some(h => h.includes('转账')), '明细表格不应显示转账列')
   assert.ok(detail.heads.includes('归属人'), '明细表格应显示归属人列')
+  assert.ok(detail.heads.includes('资金来源'), '明细表格应显示资金来源列')
+  assert.ok(detail.rows.some(r => r.funding === '招商银行(2967)'), `资金来源列应显示中文银行+尾号: ${JSON.stringify(detail.rows.map(r => r.funding))}`)
   assert.ok(detail.rows.every(r => r.owner === '本人' || r.owner === '家人'), '明细归属人列应显示账单归属')
   assert.ok(detail.first.includes('2026-03-02'), `明细默认应按时间倒序，实际首行 ${detail.first}`)
   const sum = detail.rows.reduce((a, r) => {

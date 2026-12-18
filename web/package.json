@@ -31,6 +31,7 @@
     "check:real-douyin-reconcile": "node tests/real-douyin-reconcile.mjs",
     "check:cross-dedupe": "node tests/cross-dedupe-browser-check.mjs",
     "check:real-dedupe": "node tests/real-cross-dedupe.mjs",
+    "check:real-cmb-dedupe": "node tests/real-cmb-dedupe.mjs",
     "check:real-funding-dedupe": "node tests/real-funding-dedupe.mjs",
     "lint": "oxlint",
     "preview": "vite preview"

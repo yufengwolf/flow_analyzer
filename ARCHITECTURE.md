@@ -190,8 +190,10 @@ flowchart LR
 | 兜底 | 无尾号时，摘要 / 对方命中已支持平台名 + 金额精确 + 时间差 ≤ 4 小时 |
 | 小额容差 | 仅同卡尾号下允许差额 ≤ 5 元且 ≤ 金额的 5% |
 | 合并扣款 | 银行一笔 = 同卡尾号 + ±5 分钟窗内 2–8 条平台支出原始金额之和（精确到分） |
+| 招行日级 | 招行 `occurred_at` 固定 `00:00:00`，同日才视为时间命中；只处理 `expense`，摘要兜底不参与，容差比例放宽到 15%（绝对上限仍 5 元），真实账单 ¥44→¥49 达 11.36% |
+| 一对一占用 | 一条平台明细只能解释一条银行行（`usedPlatformIds`），防止日级+容差下同日两笔银行扣款反复命中同一平台消费 |
 
-参与行：平台侧 `expense` 无条件参与，其余方向带银行卡资金标记也参与；银行侧 `expense / income` 参与（含带 `ignore` 分类或退款标记的行）。撤销写 `restored=true`，不再自动重配。抖音 PDF 的 `金额（元）` / `收/支/其他` 与表格列等价读取；退款行继承原单 `__funding_source` 后，银行退款入账也能按卡尾号去重。
+参与行：平台侧 `expense` 无条件参与，其余方向带银行卡资金标记也参与；银行侧 `expense / income` 参与（含带 `ignore` 分类或退款标记的行）；**招行日级行只处理 `expense`**，因收入多为「银联代付」同名转入。撤销写 `restored=true`，不再自动重配。抖音 PDF 的 `金额（元）` / `收/支/其他` 与表格列等价读取；退款行继承原单 `__funding_source` 后，银行退款入账也能按卡尾号去重。日级命中写 `dayLevel=true`，审计保留真实秒差。真实招行账单验证：9 笔命中（5 笔微信同额 + 4 笔支付宝满减），全部 `cmb:2967`。
 
 ### 6.3 退款对账
 
@@ -315,7 +317,7 @@ flowchart LR
 | 浏览器回归 | `npm run check:ledger-views` / `check:cross-dedupe` / `check:review-browser` 等 | 真实 Chrome headless 验证 UI 与数据库 |
 | 规则页回归 | `npm run check:settings-browser` | 单批删除、多批勾选一键删除、快照恢复、清空按钮、批次平台中文 |
 | PDF 解析 | `npm run check:abc-pdf` / `check:icbc-pdf` / `check:douyin-pdf` / `check:cmb-pdf` | PDF 解析、坐标切列、水印过滤、余额链、页尾合并统计校验、退款识别 |
-| 真实账单 | `npm run check:real-major-class` / `check:real-funding-dedupe` / `check:real-douyin-reconcile` | 本机真实账单端到端回归 |
+| 真实账单 | `npm run check:real-major-class` / `check:real-funding-dedupe` / `check:real-douyin-reconcile` / `check:real-cmb-dedupe` | 本机真实账单端到端回归；最后一项验证招行日级去重 9 笔（5 同额 + 4 满减） |
 
 ## 11. 源码索引
 

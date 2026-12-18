@@ -181,4 +181,72 @@ assert.equal(AMOUNT_TOLERANCE_CENTS, 500, '红包金额容差应为 500 分')
   assert.deepEqual(m.mergedPlatformIds, [60, 61])
 }
 
-console.log('Cross-dedupe mechanism tests passed: amount gate / funding-from-payment-text / best-pair / tolerance-only-under-strong-anchor / hours-window / merged-split-debit')
+// ===== 用例 8：招行日期精度行按「同日」匹配（真实账单 00:00:00 vs 平台白天时刻） =====
+{
+  const rows = [
+    row(70, '2026-06-02 20:15:00', 5.09, 'expense', 'wechat', { '支付方式': '招商银行储蓄卡(2967)' }),
+    row(71, '2026-06-02 00:00:00', 5.09, 'expense', 'cmb', { '交易摘要': '银联在线支付', '__funding_source': { bank: 'cmb', bankLabel: '招商银行', tail: '2967' } }),
+  ]
+  globalThis.__ROWS__ = rows
+  const res = await reconcileCrossDedupe()
+  assert.equal(res.deduped, 1, '招行同日同卡同额扣款应命中')
+  const m = metaOf(rows, 71)
+  assert.equal(m.matchedBy, 'funding')
+  assert.equal(m.dayLevel, true, '应标记日级匹配')
+  assert.equal(m.diffSeconds, 72900, '审计保留真实秒差，不掩盖账单事实')
+}
+
+// ===== 用例 9：日级匹配不跨日，且只对招行日期精度行生效 =====
+{
+  const rows = [
+    row(80, '2026-06-03 20:15:00', 18.00, 'expense', 'wechat', { '支付方式': '招商银行储蓄卡(2967)' }),
+    // 招行：不同日 → 不配
+    row(81, '2026-06-02 00:00:00', 18.00, 'expense', 'cmb', { '交易摘要': '银联在线支付', '__funding_source': { bank: 'cmb', tail: '2967' } }),
+    // 工行同为 00:00:00，但不是日期精度源 → 仍走 4 小时窗口，不配
+    row(82, '2026-06-02 00:00:00', 21.00, 'expense', 'icbc', { '交易摘要': '消费', '__funding_source': { bank: 'icbc', tail: '1249' } }),
+    row(83, '2026-06-02 20:15:00', 21.00, 'expense', 'alipay', { '收/付款方式': '工商银行储蓄卡(1249)' }),
+  ]
+  globalThis.__ROWS__ = rows
+  const res = await reconcileCrossDedupe()
+  assert.equal(res.deduped, 0, '跨日 / 非招行日期精度行不得按日级匹配')
+  assert.equal(metaOf(rows, 81), null)
+  assert.equal(metaOf(rows, 82), null)
+}
+
+// ===== 用例 10：招行日级 + 满减容差（真实账单 ¥93 vs 支付宝 ¥98） =====
+{
+  const rows = [
+    row(90, '2023-12-08 08:50:12', 98.00, 'expense', 'alipay', { '收/付款方式': '云闪付-招商银行(2967)' }),
+    row(91, '2023-12-08 00:00:00', 93.00, 'expense', 'cmb', { '交易摘要': '银联在线支付', '__funding_source': { bank: 'cmb', tail: '2967' } }),
+    // 同日同额但异尾号 → 不得命中
+    row(92, '2023-12-08 09:00:00', 93.00, 'expense', 'alipay', { '收/付款方式': '工商银行储蓄卡(1249)' }),
+  ]
+  globalThis.__ROWS__ = rows
+  const res = await reconcileCrossDedupe()
+  assert.equal(res.deduped, 1, '日级容差应命中同尾号满减扣款')
+  const m = metaOf(rows, 91)
+  assert.equal(m.matchedBy, 'funding-near')
+  assert.equal(m.dayLevel, true)
+  assert.equal(m.amountDeltaCents, 500, '平台金额比银行多 5 元')
+}
+
+// ===== 用例 11：招行日级只处理支出；一条平台明细不得解释两笔银行行 =====
+{
+  const rows = [
+    row(100, '2023-12-08 16:12:27', 98.00, 'expense', 'alipay', { '收/付款方式': '云闪付-招商银行(2967)' }),
+    // 真实账单同日还有 ¥100 的「银联代付」收入，日级下不得靠容差误配平台消费
+    row(101, '2023-12-08 00:00:00', 100.00, 'income', 'cmb', { '交易摘要': '银联代付', '__funding_source': { bank: 'cmb', tail: '2967' } }),
+    // 两笔支出争一笔平台消费：只能命中一笔
+    row(102, '2023-12-08 00:00:00', 93.00, 'expense', 'cmb', { '交易摘要': '银联无卡自助消费', '__funding_source': { bank: 'cmb', tail: '2967' } }),
+    row(103, '2023-12-08 00:00:00', 100.00, 'expense', 'cmb', { '交易摘要': '银联无卡自助消费', '__funding_source': { bank: 'cmb', tail: '2967' } }),
+  ]
+  globalThis.__ROWS__ = rows
+  const res = await reconcileCrossDedupe()
+  assert.equal(res.deduped, 1, '同日一笔平台消费只能解释一笔银行扣款')
+  assert.equal(metaOf(rows, 101), null, '招行收入行（银联代付）不得按日级容差匹配')
+  const hit = [102, 103].filter(id => metaOf(rows, id))
+  assert.equal(hit.length, 1, '两笔支出中只应有一笔命中')
+  assert.equal(metaOf(rows, hit[0]).platformId, 100)
+}
+
+console.log('Cross-dedupe mechanism tests passed: amount gate / funding-from-payment-text / best-pair / tolerance-only-under-strong-anchor / hours-window / merged-split-debit / cmb-day-level')
