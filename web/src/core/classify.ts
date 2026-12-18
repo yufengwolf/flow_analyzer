@@ -94,9 +94,13 @@ export async function loadRules(): Promise<Rules> {
     whitelist: new Set(whitelistRows.map(r => r.name).filter(Boolean)),
     channels: seeds.channels,
     categories: new Set(catRows.map(r => r.name)),
-    settlement: seeds.settlement?.consumeRepay?.length
-      ? seeds.settlement
-      : DEFAULT_SETTLEMENT_CONFIG,
+    settlement: {
+      ...(seeds.settlement?.consumeRepay?.length ? seeds.settlement : DEFAULT_SETTLEMENT_CONFIG),
+      // 老用户词库可能没有 assetTransfer 列，单独兜底，避免整份词库被默认值替换
+      assetTransfer: seeds.settlement?.assetTransfer?.length
+        ? seeds.settlement.assetTransfer
+        : DEFAULT_SETTLEMENT_CONFIG.assetTransfer,
+    },
   }
 }
 

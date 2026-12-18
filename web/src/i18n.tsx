@@ -434,10 +434,18 @@ const DICT: Record<string, Partial<Record<Lang, string>>> = {
   // 消费信贷清偿（信用卡 / 花呗 / 白条 / 月付还款）
   "消费信贷还款·已忽略": { en: "Credit repayment · ignored" },
   "消费信贷还款·不计收支": { en: "Credit repayment · not counted" },
+  "命中「{word}」（{field}）：对应消费已在平台计入支出，本行只是清偿，不计收支也不存疑": { en: 'Matched "{word}" ({field}): the consumption was already counted on the platform; this row is only a repayment, not counted or flagged' },
+  "命中「{word}」（{field}）：现金与投资份额互换，净资产不变，整类忽略不计收支也不存疑": { en: 'Matched "{word}" ({field}): cash exchanged for fund units, net worth unchanged; the whole class is ignored and not flagged' },
   "撤销清偿标记": { en: "Undo settlement mark" },
   "撤销标记": { en: "Undo mark" },
   "撤销消费信贷还款标记，恢复原分类并重新计入收支": { en: "Undo the credit-repayment mark, restore the original category and count it again" },
   "已撤销清偿标记，恢复计入": { en: "Settlement mark undone; counting restored" },
+  // 资产形态转换（基金 / 理财申赎、朝朝宝转入转出）
+  "资产划转·已忽略": { en: "Asset transfer · ignored" },
+  "资产划转·不计收支": { en: "Asset transfer · not counted" },
+  "撤销资产划转标记": { en: "Undo asset-transfer mark" },
+  "撤销资金动作标记，恢复原分类并重新计入收支": { en: "Undo the fund-action mark, restore the original category and count it again" },
+  "已撤销资产划转标记，恢复计入": { en: "Asset-transfer mark undone; counting restored" },
   // 报表范围与图表粒度
   "统计范围": { en: "Period" },
   "最近一年": { en: "Latest year" },

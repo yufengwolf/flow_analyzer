@@ -10,6 +10,7 @@ import { markEntry, markEntries, restoreEntry } from '@/core/audit'
 import { restoreCrossDedup } from '@/core/crossDedupe'
 import { restoreInternalTransfer } from '@/core/internalTransfer'
 import { restoreSettlement, settlementMetaOf } from '@/core/settlement'
+import { ASSET_TRANSFER_ROLE } from '@/core/parsers/shared/settlement'
 import { reviewOf, resolveReview } from '@/core/review'
 import { fundingCandidatesOf } from '@/core/fundingCandidate'
 import { isCounted } from '@/core/counting'
@@ -94,12 +95,19 @@ function getRowMark(r: LedgerEntry): RowMark | null {
   }
   const settle = settlementMetaOf(r)
   if (settle && settle.applied && !settle.restored) {
-    return {
-      kind: 'settle',
-      text: `消费信贷还款·已忽略`,
-      full: `摘要命中「${settle.word}」（${settle.field}）：对应消费已在平台计入支出，本行只是清偿，不计收支也不存疑`,
-      tone: 'text-blue',
-    }
+    return settle.kind === ASSET_TRANSFER_ROLE
+      ? {
+        kind: 'settle',
+        text: '资产划转·已忽略',
+        full: `命中「${settle.word}」（${settle.field}）：现金与投资份额互换，净资产不变，整类忽略不计收支也不存疑`,
+        tone: 'text-blue',
+      }
+      : {
+        kind: 'settle',
+        text: '消费信贷还款·已忽略',
+        full: `命中「${settle.word}」（${settle.field}）：对应消费已在平台计入支出，本行只是清偿，不计收支也不存疑`,
+        tone: 'text-blue',
+      }
   }
   const tf = raw.__internal_transfer
   if (tf && typeof tf === 'object' && (tf as any).applied) {
@@ -413,9 +421,10 @@ export default function LedgerPage() {
               <Undo2 size={13} />{t('撤销')}
             </button>
           ) : mark?.kind === 'settle' ? (
-            <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销消费信贷还款标记，恢复原分类并重新计入收支')} onClick={async () => {
+            <button className="text-accent hover:underline flex items-center gap-1" title={t('撤销资金动作标记，恢复原分类并重新计入收支')} onClick={async () => {
+              const isAsset = settlementMetaOf(r)?.kind === ASSET_TRANSFER_ROLE
               await restoreSettlement(r.id)
-              setMsg(t('已撤销清偿标记，恢复计入'))
+              setMsg(isAsset ? t('已撤销资产划转标记，恢复计入') : t('已撤销清偿标记，恢复计入'))
               await reloadKeepingExpanded()
             }}>
               <Undo2 size={13} />{t('撤销标记')}

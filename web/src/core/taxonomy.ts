@@ -7,6 +7,7 @@ type KeywordTree = Record<string, Record<string, string[]> | string[]>
 
 export interface SettlementSeeds {
   consumeRepay: string[]
+  assetTransfer: string[]
   keep: string[]
 }
 
@@ -16,7 +17,7 @@ interface Seeds {
   channels: Set<string>
   // 白名单：命中即忽略的对方名；系统基线在前，本地私有补充在后
   whitelist: string[]
-  // 资金动作性质词库：消费信贷还款 vs 房贷车贷保留项
+  // 资金动作性质词库：消费信贷还款 / 资产形态转换 vs 房贷车贷保留项
   settlement: SettlementSeeds
 }
 
@@ -63,10 +64,11 @@ function mergeWords(system: unknown, user: unknown): string[] {
   )
 }
 
-/** 合并资金动作词库：系统基线 + 本地补充，两列各自并集 */
+/** 合并资金动作词库：系统基线 + 本地补充，三列各自并集 */
 export function mergeSettlement(system: any, user: any): SettlementSeeds {
   return {
     consumeRepay: mergeWords(system?.consumeRepay, user?.consumeRepay),
+    assetTransfer: mergeWords(system?.assetTransfer, user?.assetTransfer),
     keep: mergeWords(system?.keep, user?.keep),
   }
 }

@@ -44,6 +44,24 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(file).pipe(res)
 })
 await new Promise(r => server.listen(PORT, '127.0.0.1', r))
+// 本地私有 *.user.json 会进 dist/seeds，把白名单/关键词带进测试，使断言依赖个人数据。
+// 测试期间临时移走，结束后恢复，保证同一账单在任何机器上都得到相同结果。
+const SEEDS_DIR = path.join(DIST, 'seeds')
+const movedUserSeeds = []
+for (const name of fs.readdirSync(SEEDS_DIR)) {
+  if (!name.endsWith('.user.json')) continue
+  const from = path.join(SEEDS_DIR, name)
+  const to = path.join(TMP, name)
+  fs.copyFileSync(from, to)
+  fs.renameSync(from, `${from}.test-off`)
+  movedUserSeeds.push([from, to])
+}
+const restoreUserSeeds = () => {
+  for (const [from, to] of movedUserSeeds) {
+    if (fs.existsSync(to)) fs.copyFileSync(to, from)
+    fs.rmSync(`${from}.test-off`, { force: true })
+  }
+}
 fs.writeFileSync(path.join(DIST, BLANK), '<!doctype html><meta charset="utf-8"><title>blank</title>')
 
 const chrome = spawn(CHROME, [
@@ -177,6 +195,12 @@ print(json.dumps({
  'income_sum': round(c.execute("select coalesce(sum(amount),0) from ledger_entries where direction='income'").fetchone()[0],2),
  'expense_sum': round(c.execute("select coalesce(sum(amount),0) from ledger_entries where direction='expense'").fetchone()[0],2),
  'sample': c.execute("select occurred_at,amount,direction,counterparty,description from ledger_entries where amount=3.92").fetchone(),
+ 'asset_rows': c.execute("select count(*) from ledger_entries where json_extract(raw_json,'$.__settlement.kind')='asset-transfer'").fetchone()[0],
+ 'asset_fund': c.execute("select count(*) from ledger_entries where json_extract(raw_json,'$.__settlement.kind')='asset-transfer' and json_extract(raw_json,'$.交易摘要')='基金申购'").fetchone()[0],
+ 'asset_fund_sum': round(c.execute("select coalesce(sum(amount),0) from ledger_entries where json_extract(raw_json,'$.__settlement.kind')='asset-transfer' and json_extract(raw_json,'$.交易摘要')='基金申购'").fetchone()[0],2),
+ 'asset_ignored': c.execute("select count(*) from ledger_entries where json_extract(raw_json,'$.__settlement.kind')='asset-transfer' and category='ignore'").fetchone()[0],
+ 'asset_audit': c.execute("select count(*) from change_log where action='asset_ignore'").fetchone()[0],
+ 'housing_kept': c.execute("select count(*) from ledger_entries where counterparty like '%住房基金%' and json_extract(raw_json,'$.__settlement.kind') is not null").fetchone()[0],
 }, ensure_ascii=False))`
   const r = spawnSync(PY, ['-c', query, checkDb], { encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
@@ -188,11 +212,19 @@ print(json.dumps({
   assert.equal(db.funded, 73, '每行应带招商银行尾号来源')
   assert.equal(db.income_sum, 346801.12, '收入合计应与页尾合并统计一致')
   assert.equal(db.expense_sum, 346735.80, '支出合计应与页尾合并统计一致')
+  // 真实账单 30 笔基金申购 -30 万整类忽略，方向仍保留 expense 事实
+  assert.equal(db.asset_fund, 30, '30 笔基金申购应打资产划转标记')
+  assert.equal(db.asset_fund_sum, 300000, '基金申购金额合计应为 30 万（支出方向）')
+  assert.ok(db.asset_rows >= 30, '朝朝宝转出等同性质行也应忽略')
+  assert.equal(db.asset_ignored, db.asset_rows, '资产划转行分类都应为 ignore')
+  assert.equal(db.asset_audit, db.asset_rows, '每笔资产划转都应留处理记录')
+  assert.equal(db.housing_kept, 0, '住房基金汇入是真实收入，不能被误伤')
 
-  console.log('CMB PDF browser check passed: 73 real rows, totals verified, funding tail tagged')
+  console.log('CMB PDF browser check passed: 73 real rows, totals verified, 30 fund purchases ignored')
 } finally {
   if (ws) ws.close()
   chrome.kill('SIGKILL')
   server.close()
   fs.rmSync(path.join(DIST, BLANK), { force: true })
+  restoreUserSeeds()
 }

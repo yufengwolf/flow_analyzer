@@ -66,7 +66,7 @@ flowchart LR
 | `__refund_applied` | `refunds.ts` | `{applied, action, targetId, refundId, offset, closedOrder…}` | 退款对账结果与幂等键 |
 | `__cross_dedup` | `crossDedupe.ts` | `{applied, platform, platformId, matchedBy, restored…}` | 银行侧重复流水；撤销后恢复计入 |
 | `__internal_transfer` | `internalTransfer.ts` | `{applied, partnerId, original, restored…}` | 家人内部往来；撤销后恢复分类与对方名 |
-| `__settlement` | `classify.ts` | `{kind:'consume-repay', word, field, original, applied, restored?, at}` | 消费信贷清偿；`isCounted()` 排除 |
+| `__settlement` | `classify.ts` | `{kind:'consume-repay'\|'asset-transfer', word, field, original, applied, restored?, at}` | 消费信贷清偿 / 资产形态转换；`isCounted()` 排除 |
 | `__classify_ignored_by` | `classify.ts` | `'status'` / `'family'` | 分类层判为不计收支的原因 |
 | `__manual_mark` | `audit.ts` | `{direction, reason, marked_at}` | 人工标记；重算时优先级最高 |
 | `__review` | `review.ts` | `{state, reason, platform?, detail?, at, decision?, by?, note?}` | 存疑标记；正交轴，默认不影响计入 |
@@ -231,15 +231,20 @@ flowchart LR
 - 人工确认 `resolveReview()`：`confirmed / dismissed`，只作用于 pending，写 `change_log`。
 - `isCounted()` 不读 `__review`，存疑行金额照常计入。
 
-### 6.6 消费信贷清偿
+### 6.6 资金动作：消费信贷清偿 / 资产形态转换
 
-阶段一判定，只看本行的摘要 / 对方 / 附言：
+阶段一判定，只看本行的摘要 / 对方 / 附言，共用 `__settlement` 元数据与 `keep` 闸门：
 
-- `keep` 优先；命中房贷 / 月供 / 车贷等词则整行保留。
-- 否则命中 `consumeRepay` 词 → `category=ignore` + `__settlement` 生效。
-- 方向不变；`isCounted()` 排除；撤销后恢复原分类并重新计入。
-- 存疑扫描跳过带生效 `__settlement` 的行。
+- `keep` 优先；命中房贷 / 月供 / 车贷 / 分红 / 利息 / 住房基金等词则整行保留。
+- 命中 `consumeRepay` 词 → `kind='consume-repay'`，仅 expense。
+- 命中 `assetTransfer` 词 → `kind='asset-transfer'`，expense / income 都标记（赎回是 income，必须一并忽略，否则凭空多一笔收入）。
+- 方向不变；`isCounted()` 对两种 kind 都排除；撤销后恢复原分类并重新计入。
+- 存疑扫描跳过带生效 `__settlement` 的行；资产划转行不参与跨平台去重（整万金额易与同额平台消费误配）。
+
+资产形态转换的边界：基金 / 理财申赎、朝朝宝转入转出整类忽略，**不做申购赎回配对、不追踪收益**——赎回可能部分、金额不等，收益无法逐笔归集。真实收益（分红 / 利息）由 `keep` 保护照常计入。
+
 - 抖音：`consumeRepay` 含 `抖音月付`；银行行 `抖音月付 134.83`、`抖音钱包内还款 505.83` 均不计收支。平台账单里的月付消费照常计支出；若将来出现平台侧还款行，同样按词库忽略。
+- 招行真实账单 30 笔「基金申购」共 30 万整类忽略，页尾合并统计仍与原始提取一致。
 
 ### 6.7 混合支付
 
@@ -264,7 +269,7 @@ flowchart LR
 2. `__not_counted`
 3. `__cross_dedup.applied && !restored`
 4. `__internal_transfer.applied && !restored`
-5. `__settlement` 生效
+5. `__settlement` 生效（消费信贷清偿 / 资产形态转换）
 6. `__refund_snapshot.kind === 'full'`
 7. `__refund_applied.offset` / `action === 'ignore'` / 已配对的退款行
 
@@ -297,7 +302,7 @@ flowchart LR
 | `keywords.json` | 一级 / 二级分类与关键词 | 首次启动播种；之后以数据库为准 |
 | `channels.json` | 消费渠道 | 每次启动实时读取 |
 | `family_accounts.json` | 白名单基线 | 启动 / 构建增量播种；页面删除过的名字不重复加回 |
-| `settlements.json` | `consumeRepay` / `keep` 词库 | 启动 / 构建合并后注入分类规则 |
+| `settlements.json` | `consumeRepay` / `assetTransfer` / `keep` 词库 | 启动 / 构建合并后注入分类规则 |
 
 `*.user.json` 为本地私有补充，缺失时忽略；不进仓库、不上传。
 
@@ -332,7 +337,7 @@ flowchart LR
 | 分类 | 常量 / 规则加载 | `web/src/core/constants.ts`、`web/src/core/taxonomy.ts` |
 | 报表 | 聚合 / 趋势 / 洞察 | `web/src/core/{reports,analytics,insights}.ts` |
 | 存疑 | 阶段二标记 / 人工确认 | `web/src/core/review.ts` |
-| 清偿 | 判定打标 / 撤销 | `web/src/core/parsers/shared/settlement.ts`、`web/src/core/settlement.ts` |
+| 资金动作（清偿 / 资产划转） | 判定打标 / 撤销 | `web/src/core/parsers/shared/settlement.ts`、`web/src/core/settlement.ts` |
 | 展示 | 流水 / 处理记录 / 导入 | `web/src/pages/{LedgerPage,AuditPage,ImportPage}.tsx` |
 | 启动 | 播种与对账编排 | `web/src/hooks/useBootstrap.ts` |
 | 数据 | 批次删除（单批 / 多批） | `web/src/core/ledger.ts` 的 `deleteBatch()` / `deleteBatches()`；规则页 `RulesPage.tsx` 勾选后一键删除，逐条写 `batch_delete` 审计 |

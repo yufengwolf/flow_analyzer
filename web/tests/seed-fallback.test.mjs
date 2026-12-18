@@ -38,7 +38,7 @@ try {
     assert.deepEqual(seeds.keywords, { 日常购物: { 未分类: ['超市'] } }, '合法 JSON 仍正常解析')
     assert.deepEqual([...seeds.channels], [], 'HTML 回退按未提供处理')
     assert.deepEqual(seeds.whitelist, [], 'HTML 回退按未提供处理')
-    assert.deepEqual(seeds.settlement, { consumeRepay: [], keep: [] }, 'HTML 回退按未提供处理，清偿词库为空')
+    assert.deepEqual(seeds.settlement, { consumeRepay: [], assetTransfer: [], keep: [] }, 'HTML 回退按未提供处理，资金动作词库为空')
   } finally {
     globalThis.fetch = realFetch
   }

@@ -11,6 +11,7 @@ import { removeZeroAmountEntries } from '@/core/ledger'
 import { classifyRows } from '@/core/classify'
 import { reconcileRefunds } from '@/core/refunds'
 import { settlementMetaOf } from '@/core/settlement'
+import { ASSET_TRANSFER_ROLE } from '@/core/parsers/shared/settlement'
 import { reconcileCrossDedupe } from '@/core/crossDedupe'
 import { reconcileInternalTransfers } from '@/core/internalTransfer'
 import { reconcileReview } from '@/core/review'
@@ -184,16 +185,19 @@ export default function ImportPage() {
         // 导入时就不计入收支的行留痕（neutral 方向 或 category=ignore），避免「为什么没算进报表」无从回溯
         const sm = settlementMetaOf({ raw_json: JSON.stringify(row.raw_json) })
         if (sm && sm.applied && !sm.restored) {
+          const isAsset = sm.kind === ASSET_TRANSFER_ROLE
           logChange(db, {
-            action: 'settle_ignore',
+            action: isAsset ? 'asset_ignore' : 'settle_ignore',
             entry: {
               id: entryId, occurred_at: row.occurred_at, counterparty: row.counterparty,
               direction: row.direction, amount: row.amount, category: row.category, subcategory: row.subcategory,
             },
-            before: { direction: 'expense', amount: row.amount, category: sm.original?.category || '', subcategory: sm.original?.subcategory || '' },
+            before: { direction: row.direction, amount: row.amount, category: sm.original?.category || '', subcategory: sm.original?.subcategory || '' },
             after: { direction: row.direction, amount: row.amount, category: row.category, subcategory: row.subcategory },
-            reason: `消费信贷还款（命中「${sm.word}」）· 对应消费已在平台计入，本行清偿不计收支`,
-            detail: JSON.stringify({ source: 'import', batchId, filename: f.label, word: sm.word, field: sm.field }),
+            reason: isAsset
+              ? `资产划转（命中「${sm.word}」）· 现金与投资份额互换，净资产不变，本行不计收支`
+              : `消费信贷还款（命中「${sm.word}」）· 对应消费已在平台计入，本行清偿不计收支`,
+            detail: JSON.stringify({ source: 'import', batchId, filename: f.label, word: sm.word, field: sm.field, kind: sm.kind }),
           })
         } else if (row.direction === 'neutral' || row.category === 'ignore') {
           const byWhitelist = row.raw_json.__classify_ignored_by === 'family'

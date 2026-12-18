@@ -36,6 +36,7 @@ import { getDB, type FlowDB } from './storage'
 import { logChange } from './audit'
 import { fundingKey, parseFundingFromPayment, type FundingSource } from './funding'
 import { isBankSource, isPlatformSource, PLATFORM_TEXT_HINTS, sourceLabel } from './parsers/registry'
+import { isAssetTransferRole } from './parsers/shared/settlement'
 import { toEpoch as epoch } from './parsers/shared/rules'
 import type { LedgerEntry } from './types'
 
@@ -245,8 +246,11 @@ export async function reconcileCrossDedupe(): Promise<CrossDedupeResult> {
   }
 
   // 银行侧所有真实资金方向都参与：支出扣款、退款入账、已忽略行、银行退款行。
+  // 资产形态转换（基金/理财申赎、朝朝宝）已整类忽略且金额常为整万，不参与去重，
+  // 否则容易与同额平台消费误配。撤销标记后自动恢复参与。
   const BANK_DIRECTIONS = new Set<LedgerEntry['direction']>(['expense', 'income'])
-  const banks = all.filter(e => isBankSource(e.source) && BANK_DIRECTIONS.has(e.direction))
+  const banks = all.filter(e =>
+    isBankSource(e.source) && BANK_DIRECTIONS.has(e.direction) && !isAssetTransferRole(rawOf(e)))
 
   for (const bank of banks) {
     const raw = rawOf(bank)

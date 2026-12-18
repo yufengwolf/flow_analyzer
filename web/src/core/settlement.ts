@@ -7,6 +7,7 @@ import { logChange } from './audit'
 import type { LedgerEntry } from './types'
 import {
   SETTLEMENT_META_KEY,
+  ASSET_TRANSFER_ROLE,
   isSettlementRole,
   type SettlementMeta,
 } from './parsers/shared/settlement'
@@ -24,7 +25,7 @@ export function settlementMetaOf(entry: { raw_json: string }): SettlementMeta | 
   }
 }
 
-/** 撤销清偿标记：恢复打标前的分类，写 restored 标记，保留原始元数据可追溯。 */
+/** 撤销资金动作标记：恢复打标前的分类，写 restored 标记，保留原始元数据可追溯。 */
 export async function restoreSettlement(id: number): Promise<boolean> {
   const db = await getDB()
   const found = db.exec('SELECT * FROM ledger_entries WHERE id = ?', [id]) as LedgerEntry[]
@@ -42,21 +43,24 @@ export async function restoreSettlement(id: number): Promise<boolean> {
     direction: row.direction, amount: Number(row.amount), category: row.category,
     subcategory: row.subcategory,
   }
+  const isAsset = meta.kind === ASSET_TRANSFER_ROLE
   raw[SETTLEMENT_META_KEY] = { ...meta, restored: true, applied: false }
   const restoreCat = meta.original?.category || ''
   const restoreSub = meta.original?.subcategory || ''
-  // direction 从未被清偿改写，撤销只恢复分类
+  // direction 从未被资金动作改写，撤销只恢复分类
   db.run(
     'UPDATE ledger_entries SET category=?, subcategory=?, raw_json=? WHERE id=?',
     [restoreCat, restoreSub, JSON.stringify(raw), id],
   )
   logChange(db, {
-    action: 'settle_restore',
+    action: isAsset ? 'asset_restore' : 'settle_restore',
     entry: row,
     before,
     after: { direction: row.direction, amount: Number(row.amount), category: restoreCat, subcategory: restoreSub },
-    reason: `撤销消费信贷还款清偿标记（命中「${meta.word}」），恢复原分类并重新计入收支`,
-    detail: JSON.stringify({ word: meta.word, field: meta.field, at: meta.at }),
+    reason: isAsset
+      ? `撤销资产划转忽略标记（命中「${meta.word}」），恢复原分类并重新计入收支`
+      : `撤销消费信贷还款清偿标记（命中「${meta.word}」），恢复原分类并重新计入收支`,
+    detail: JSON.stringify({ word: meta.word, field: meta.field, at: meta.at, kind: meta.kind }),
   })
   await db.save()
   return true
