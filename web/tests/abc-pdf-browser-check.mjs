@@ -248,12 +248,13 @@ print(json.dumps(rows,ensure_ascii=False))`
     input.dispatchEvent(new Event('change', { bubbles: true }))
     return true
   })()`), '异常余额 PDF 上传失败')
-  assert.ok(await waitFor('document.body.innerText.includes("余额校验 2 行异常")'), '余额不连续未告警')
+  assert.ok(await waitFor('document.body.innerText.includes("余额跳变 2 行")'), '余额不连续未提示')
   assert.ok(await evaluate(`(() => {
     const el = [...document.querySelectorAll('div')].find(x => x.textContent.includes('余额异常明细.pdf') && x.className.includes('rounded-md'))
     if (!el) return false; el.click(); return true
   })()`), '未找到异常 PDF 文件行')
-  assert.ok(await waitFor('document.body.innerText.includes("请核对原始账单后再导入")'), '预览区未显示核对提示')
+  assert.ok(await waitFor('document.body.innerText.includes("不影响导入")'), '预览区未显示温和提示')
+  assert.ok(await waitFor('/相差\\s+\\d+\\.\\d{2}\\s+元/.test(document.body.innerText)'), '预览区未显示具体差额')
 
   console.log('ABC PDF browser check passed: 5 rows across 2 pages, balance chain ok/alert, wrapped counterparty, duplicate log, zero-amount filtered')
 } finally {

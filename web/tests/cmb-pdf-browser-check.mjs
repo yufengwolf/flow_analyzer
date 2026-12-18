@@ -154,6 +154,10 @@ try {
   assert.ok(preview.includes('2023-09-26'), '首行日期未出现在预览')
   assert.ok(preview.includes('信用卡预约还款'), '信用卡还款行未出现在预览')
   assert.ok(!preview.includes('2030-01-01'), '斜向水印文字不应成为交易')
+  // 真实账单的 0.04 元余额跳变要显示具体差额，且语气是提示不是失败
+  assert.ok(await waitFor('document.body.innerText.includes("余额跳变 1 行")'), '真实账单余额跳变未提示')
+  assert.ok(await waitFor('document.body.innerText.includes("相差 0.04 元")'), '真实账单 0.04 差额未显示')
+  assert.ok(await waitFor('document.body.innerText.includes("不影响导入")'), '余额跳变未说明不影响导入')
 
   assert.ok(await clickText('确认导入'), '确认导入失败')
   assert.ok(await waitFor('!!document.querySelector(\'[data-testid="owner-prompt"]\')'), '未弹归属人确认')

@@ -133,7 +133,7 @@ flowchart LR
 | 银行退款 | `isBankRefund()` | 摘要含“退款”且不含失败语义 |
 | 卡尾号 | `parseFundingFromPayment/Account()` | 银行别名表；括号里 4–6 位优先，账号取末 4 位 |
 | 混合拆分 | `parseFundingSplit()` | 按 `&` / `＆` 切段；分类为 `bank / virtual / discount`；≥2 段记 `mixed=true` |
-| 余额链 | `checkBalanceChain()` | 农行 `desc`、工行 `asc`；只报告不改数据 |
+| 余额链 | `checkBalanceChain()` | 农行 `desc`、工行 / 招行 `asc`；首行无上一余额不参与；只报告不改数据，预览区按温和提示显示「时间 相差 X 元」，不拦导入 |
 
 平台文本提示由 `registry.ts` 统一维护，去重兜底与存疑判定共用：
 

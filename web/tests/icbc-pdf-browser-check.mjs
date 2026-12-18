@@ -257,9 +257,10 @@ print(json.dumps(c.execute("select json_extract(raw_json,'$.户名'),count(*) fr
   // 余额不连续必须告警，且不静默丢数据
   assert.ok(await clickText('继续导入'), '关闭第二份导入结果弹窗失败')
   assert.ok(await upload(badPdfB64, '工行余额异常.pdf'), '异常余额 PDF 上传失败')
-  assert.ok(await waitFor('document.body.innerText.includes("余额校验 2 行异常")'), '余额不连续未告警')
+  assert.ok(await waitFor('document.body.innerText.includes("余额跳变 2 行")'), '余额不连续未提示')
   assert.ok(await openFileRow('工行余额异常.pdf'), '未找到异常 PDF 文件行')
-  assert.ok(await waitFor('document.body.innerText.includes("请核对原始账单后再导入")'), '预览区未显示核对提示')
+  assert.ok(await waitFor('document.body.innerText.includes("不影响导入")'), '预览区未显示温和提示')
+  assert.ok(await waitFor('/相差\\s+\\d+\\.\\d{2}\\s+元/.test(document.body.innerText)'), '预览区未显示具体差额')
 
   console.log('ICBC PDF browser check passed: 4 rows across 2 pages, balance chain ok/alert, rotated layout parsed')
 } finally {

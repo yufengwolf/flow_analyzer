@@ -1,6 +1,6 @@
 import { useRef, useState, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Upload, FolderOpen, User, Search, Check, AlertCircle, FileText, X } from 'lucide-react'
+import { Upload, FolderOpen, User, Search, Check, AlertCircle, Info, FileText, X } from 'lucide-react'
 import { useApp } from '@/store/app'
 import { getDB } from '@/core/storage'
 import { logChange } from '@/core/audit'
@@ -407,7 +407,7 @@ export default function ImportPage() {
                       <span className="text-muted">· {f.rows.length} 行</span>
                       {!!f.zeroFiltered && <span className="text-muted">· {t('已过滤 {n} 条 0 元记录', { n: f.zeroFiltered })}</span>}
                       {f.balanceCheck?.checked ? (f.balanceCheck.issues.length > 0
-                        ? <span className="text-accent2 flex items-center gap-1"><AlertCircle size={12} /> {t("余额校验 {n} 行异常", { n: f.balanceCheck.issues.length })}</span>
+                        ? <span className="text-amber flex items-center gap-1"><Info size={12} /> {t("余额跳变 {n} 行", { n: f.balanceCheck.issues.length })}</span>
                         : <span className="text-muted">· {t("余额校验通过")}</span>) : null}
                       {f.totalsCheck && (f.totalsCheck.incomeOk && f.totalsCheck.expenseOk
                         ? <span className="text-muted">· {t("合并统计校验通过")}</span>
@@ -442,11 +442,15 @@ export default function ImportPage() {
             </div>
           </div>
           {activeFile?.balanceCheck && activeFile.balanceCheck.issues.length > 0 && (
-            <div className="mb-3 p-2 rounded border border-accent2/40 bg-accent2/10 text-xs text-accent2">
-              <AlertCircle size={13} className="inline mr-1" />
-              {t("余额校验发现 {n} 行不连续：{times}。请核对原始账单后再导入。", {
+            <div className="mb-3 p-2 rounded border border-amber/30 bg-amber/5 text-xs text-amber">
+              <Info size={13} className="inline mr-1" />
+              {t("余额校验发现 {n} 行跳变：{details}。差额通常来自账单未列出的结息等小额调整，不影响导入。", {
                 n: activeFile.balanceCheck.issues.length,
-                times: activeFile.balanceCheck.issues.slice(0, 3).map(x => formatDateTime(x.occurred_at)).join('、'),
+                details: activeFile.balanceCheck.issues.slice(0, 3).map(x =>
+                  t("{time} 相差 {delta} 元", {
+                    time: formatDateTime(x.occurred_at),
+                    delta: formatAmount(Math.abs(x.expected - x.actual)),
+                  })).join('、'),
               })}
             </div>
           )}
