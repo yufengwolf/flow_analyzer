@@ -281,6 +281,25 @@ export async function deleteBatch(batchId: number): Promise<number> {
   return n
 }
 
+/** 批量删除导入批次：一次 save，逐条保留 batch_delete 审计痕迹 */
+export async function deleteBatches(ids: number[]): Promise<{ batches: number; entries: number }> {
+  if (!ids.length) return { batches: 0, entries: 0 }
+  const db = await getDB()
+  const placeholders = ids.map(() => '?').join(',')
+  const removed = db.exec(`SELECT * FROM ledger_entries WHERE import_batch_id IN (${placeholders})`, ids) as LedgerEntry[]
+  for (const e of removed) {
+    logChange(db, {
+      action: 'batch_delete', entry: e,
+      before: { direction: e.direction, amount: Number(e.amount), category: e.category, subcategory: e.subcategory },
+      reason: '删除导入批次',
+    })
+  }
+  db.run(`DELETE FROM ledger_entries WHERE import_batch_id IN (${placeholders})`, ids)
+  db.run(`DELETE FROM import_batches WHERE id IN (${placeholders})`, ids)
+  await db.save()
+  return { batches: ids.length, entries: removed.length }
+}
+
 export async function clearAll(): Promise<void> {
   const db = await getDB()
   const removed = db.exec('SELECT * FROM ledger_entries') as LedgerEntry[]

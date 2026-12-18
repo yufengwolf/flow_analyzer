@@ -34,14 +34,26 @@ INSERT INTO ledger_entries (occurred_at,amount,direction,source,counterparty,cat
  ('2026-03-01 10:00:00',300,'expense','支付宝','甲商店','日常购物','本人','fp1',1,'{}'),
  ('2026-03-02 10:00:00',200,'expense','支付宝','乙商店','日常购物','本人','fp2',1,'{}');
 `
-function makeDB(file, withRows) {
-  const py = `import sqlite3, sys\nc = sqlite3.connect(sys.argv[1])\nc.executescript(${JSON.stringify(schema + (withRows ? rowsSql : ''))})\nc.commit(); c.close()`
+function makeDB(file, withRows, extraSql = '') {
+  const py = `import sqlite3, sys\nc = sqlite3.connect(sys.argv[1])\nc.executescript(${JSON.stringify(schema + (withRows ? rowsSql : '') + extraSql)})\nc.commit(); c.close()`
   const r = spawnSync('C:/Users/99432/.venv/Scripts/python.exe', ['-c', py, file], { encoding: 'utf8' })
   assert.equal(r.status, 0, `生成测试库失败: ${r.stderr}`)
   return fs.readFileSync(file).toString('base64')
 }
 const fullDB = makeDB(path.join(TMP, 'full.db'), true)
 const emptyDB = makeDB(path.join(TMP, 'empty.db'), false)
+const multiRowsSql = `INSERT INTO import_batches (id, filename, source, owner, created_at, row_count, inserted, skipped) VALUES
+ (1,'账单A.csv','支付宝','本人','2026-03-01 09:00:00',2,2,0),
+ (2,'账单B.csv','微信','本人','2026-03-02 09:00:00',2,2,0),
+ (3,'账单C.csv','cmb','本人','2026-03-03 09:00:00',1,1,0);
+INSERT INTO ledger_entries (occurred_at,amount,direction,source,counterparty,category,owner,fingerprint,import_batch_id,raw_json) VALUES
+ ('2026-03-01 10:00:00',100,'expense','支付宝','甲商店','日常购物','本人','fp1',1,'{}'),
+ ('2026-03-02 10:00:00',200,'expense','支付宝','乙商店','日常购物','本人','fp2',1,'{}'),
+ ('2026-03-03 10:00:00',300,'expense','微信','丙商店','日常购物','本人','fp3',2,'{}'),
+ ('2026-03-04 10:00:00',400,'expense','微信','丁商店','日常购物','本人','fp4',2,'{}'),
+ ('2026-03-05 10:00:00',500,'expense','cmb','戊商店','日常购物','本人','fp5',3,'{}');
+`
+const multiBatchDb = makeDB(path.join(TMP, 'multi.db'), false, multiRowsSql)
 
 const server = http.createServer((req, res) => {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname)
@@ -274,7 +286,38 @@ print(json.dumps({'app':m['app'],'kind':m['kind'],'entries':m['summary'].get('en
     return g && /流水\\s*0/.test(g.textContent);
   })()`), '清空后流水数不为 0')
 
-  console.log('Rules/Settings merged browser check passed: no separate settings page, no redundant config export, batch delete, one-file restore, single clear button')
+  // 5. 规则页：多勾选批次一键删除；批次平台显示中文
+  await navigate(`/${BLANK}`)
+  await putDB(multiBatchDb)
+  await navigate('/rules')
+  assert.ok(await waitFor('document.body.innerText.includes("导入 / 导出账单数据")'), '规则页重载失败')
+  assert.ok(await clickText('删除指定账单'), '未找到删除指定账单按钮')
+  assert.ok(await waitFor('document.body.innerText.includes("账单A.csv")'), '批次列表未展开')
+  const batchText = await evaluate('document.body.innerText')
+  assert.ok(batchText.includes('招商银行') && !batchText.includes('cmb'), '规则页批次平台未显示中文')
+  const twoSelected = await evaluate(`(() => {
+    const boxes = [...document.querySelectorAll('input[type=checkbox]')].filter(x => /账单[AB]\\.csv/.test(x.title || ''));
+    if (boxes.length !== 2) return false;
+    boxes[0].click(); boxes[1].click();
+    return true;
+  })()`)
+  assert.ok(twoSelected, '未找到批次复选框')
+  assert.ok(await waitFor('document.body.innerText.includes("已选 2 份账单，共 4 条流水")'), '多选计数不对')
+  const beforeMultiDelete = dialogCount
+  assert.ok(await clickText('删除选中'), '未找到删除选中按钮')
+  for (let i = 0; i < 50 && dialogCount <= beforeMultiDelete; i++) await new Promise(r => setTimeout(r, 100))
+  assert.ok(dialogCount > beforeMultiDelete, '批量删除未弹确认')
+  assert.ok(await waitFor('document.body.innerText.includes("✅ 已删除 2 份账单及其 4 条流水")'), '批量删除结果未显示')
+  const afterText = await evaluate('document.body.innerText')
+  assert.ok(afterText.includes('账单C.csv') && !afterText.includes('账单A.csv'), '批量删除后剩余批次不对')
+  const afterStats = await evaluate(`(() => {
+    const g = [...document.querySelectorAll('.card')].find(c => c.textContent.includes('导入 / 导出账单数据'));
+    return g?.textContent || '';
+  })()`)
+  assert.ok(/流水\s*1/.test(afterStats), `批量删除后流水应为 1: ${afterStats.slice(0, 300)}`)
+  assert.ok(/批次\s*1/.test(afterStats), `批量删除后批次应为 1: ${afterStats.slice(0, 300)}`)
+
+  console.log('Rules/Settings merged browser check passed: no separate settings page, no redundant config export, single batch delete, multi-batch delete, one-file restore, single clear button')
   console.log('Screenshot:', path.join(TMP, 'settings-batch-delete.png'))
 } finally {
   if (ws) ws.close()

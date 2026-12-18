@@ -6,6 +6,7 @@ import { getDB } from '@/core/storage'
 import { logChange } from '@/core/audit'
 import { detectAndParse, isBillFile } from '@/core/parsers/detect'
 import { isZeroAmount } from '@/core/parsers/shared/rules'
+import { sourceLabel } from '@/core/parsers/registry'
 import { removeZeroAmountEntries } from '@/core/ledger'
 import { classifyRows } from '@/core/classify'
 import { reconcileRefunds } from '@/core/refunds'
@@ -490,7 +491,7 @@ export default function ImportPage() {
                       {p.row.subcategory ? `${p.row.category}/${p.row.subcategory}` : p.row.category}
                       {p.duplicate && <span className="ml-1 text-xs text-muted">{t("(重)")}</span>}
                     </td>
-                    <td className="text-xs">{p.row.source}</td>
+                    <td className="text-xs">{sourceLabel(p.row.source)}</td>
                   </tr>
                 ))}
               </tbody>

@@ -19,6 +19,7 @@
     "check:real-major-class": "node tests/real-major-class.mjs",
     "check:import-owner-prompt": "node tests/import-owner-prompt-browser-check.mjs",
     "check:ledger-views": "node tests/ledger-views-browser-check.mjs",
+    "check:settings-browser": "node tests/settings-browser-check.mjs",
     "check:mobile-layout": "node tests/mobile-layout-check.mjs",
     "check:whitelist-user-seed": "node tests/whitelist-user-seed-browser-check.mjs",
     "check:seed-fallback": "node tests/seed-fallback.test.mjs",

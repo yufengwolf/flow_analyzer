@@ -308,6 +308,7 @@ flowchart LR
 | 单元测试 | `npm test` | 方向、大类闸门、抖音提取/退款配对、招行提取+合并统计校验、账户作用域、分类、内部转账、报表、审计、清偿、存疑、混合支付、种子回退 |
 | 大类闸门 | `npm run check:major-class` | 闸门、兜底、退款侧、白名单 |
 | 浏览器回归 | `npm run check:ledger-views` / `check:cross-dedupe` / `check:review-browser` 等 | 真实 Chrome headless 验证 UI 与数据库 |
+| 规则页回归 | `npm run check:settings-browser` | 单批删除、多批勾选一键删除、快照恢复、清空按钮、批次平台中文 |
 | PDF 解析 | `npm run check:abc-pdf` / `check:icbc-pdf` / `check:douyin-pdf` / `check:cmb-pdf` | PDF 解析、坐标切列、水印过滤、余额链、页尾合并统计校验、退款识别 |
 | 真实账单 | `npm run check:real-major-class` / `check:real-funding-dedupe` / `check:real-douyin-reconcile` | 本机真实账单端到端回归 |
 
@@ -334,3 +335,5 @@ flowchart LR
 | 清偿 | 判定打标 / 撤销 | `web/src/core/parsers/shared/settlement.ts`、`web/src/core/settlement.ts` |
 | 展示 | 流水 / 处理记录 / 导入 | `web/src/pages/{LedgerPage,AuditPage,ImportPage}.tsx` |
 | 启动 | 播种与对账编排 | `web/src/hooks/useBootstrap.ts` |
+| 数据 | 批次删除（单批 / 多批） | `web/src/core/ledger.ts` 的 `deleteBatch()` / `deleteBatches()`；规则页 `RulesPage.tsx` 勾选后一键删除，逐条写 `batch_delete` 审计 |
+| 展示 | 平台中文 | `web/src/core/parsers/registry.ts` 的 `sourceLabel()` 为唯一归一入口；流水 / 导入预览 / 规则页批次 / 报表轴统一调用，不直接渲染 source key |

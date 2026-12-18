@@ -5,6 +5,7 @@ import type { BalanceAnalytics, FlowPoint, PeriodGrain } from '@/core/analytics'
 import { buildReport } from '@/core/reports'
 import type { LedgerEntry } from '@/core/types'
 import { formatAmount } from '@/utils/format'
+import { sourceLabel } from '@/core/parsers/registry'
 import { useI18n } from '@/i18n'
 import { Scale, CalendarDays, Users, ArrowLeftRight, Landmark, PieChart as PieIcon, TrendingUp } from 'lucide-react'
 import {
@@ -125,7 +126,7 @@ export default function BalanceReport({
     legend: { top: 0, textStyle: { color: AXIS_COLOR, fontSize: 11 }, data: [t('收入'), t('支出')] },
     grid: { top: 34, left: 64, right: 20, bottom: 24 },
     xAxis: { type: 'value', axisLabel: { color: AXIS_COLOR, formatter: (v: number) => `¥${v}` } },
-    yAxis: { type: 'category', inverse: true, data: sources.map(o => o.key), axisLabel: { color: AXIS_COLOR, fontSize: 10 } },
+    yAxis: { type: 'category', inverse: true, data: sources.map(o => sourceLabel(o.key)), axisLabel: { color: AXIS_COLOR, fontSize: 10 } },
     series: [
       { name: t('收入'), type: 'bar', data: sources.map(o => o.income), itemStyle: { color: INCOME_COLOR, borderRadius: [0, 3, 3, 0] } },
       { name: t('支出'), type: 'bar', data: sources.map(o => o.expense), itemStyle: { color: EXPENSE_COLOR, borderRadius: [0, 3, 3, 0] } },

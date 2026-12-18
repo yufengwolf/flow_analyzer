@@ -374,6 +374,19 @@ try {
   const combined = await evaluate('document.body.innerText')
   assert.ok(combined.includes('¥500.00') && combined.includes('¥450.00'), `综合报表总额不一致: ${combined.slice(0, 500)}`)
 
+  // 平台统一中文：筛选下拉与明细都不出现英文 key
+  await navigate('/ledger')
+  assert.ok(await waitFor('document.body.innerText.includes("支付宝")'), '流水页未加载')
+  const sourceOptions = await evaluate(`(() => {
+    const sel = [...document.querySelectorAll('select')].find(s => [...s.options].some(o => o.value === 'alipay'));
+    return sel ? [...sel.options].map(o => ({ value: o.value, text: o.textContent })) : null;
+  })()`)
+  assert.ok(sourceOptions, '未找到平台筛选下拉')
+  const sourceLabels = sourceOptions.filter(o => o.value).map(o => o.text)
+  assert.ok(sourceLabels.includes('支付宝') && sourceLabels.includes('微信') && sourceLabels.includes('京东'), `平台筛选未显示中文: ${JSON.stringify(sourceLabels)}`)
+  const ledgerText = await evaluate('document.body.innerText')
+  assert.ok(!/\[(alipay|wechat|jd|cmb|abc|icbc)\]/.test(ledgerText), '流水明细仍显示英文平台 key')
+
   await evaluate(`localStorage.setItem('yf-lang','en'); true`)
   await navigate('/ledger?lang=en')
   assert.ok(await waitFor('document.body.innerText.includes("Group by")'), '英文模式未生效')

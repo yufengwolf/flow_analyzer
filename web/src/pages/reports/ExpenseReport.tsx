@@ -6,6 +6,7 @@ import { buildInsights, type SpendingInsights } from '@/core/insights'
 import { expenseSideRows } from '@/core/counting'
 import type { PeriodGrain } from '@/core/analytics'
 import { formatAmount } from '@/utils/format'
+import { sourceLabel } from '@/core/parsers/registry'
 import { useI18n } from '@/i18n'
 import { TrendingUp, PieChart as PieIcon, BarChart3, Users, Flame, CalendarDays, Clock3, Store, Receipt, Sparkles } from 'lucide-react'
 import {
@@ -47,7 +48,7 @@ export default function ExpenseReport({ rows, owner, grain }: { rows: LedgerEntr
     backgroundColor: 'transparent',
     tooltip: { trigger: 'axis' },
     grid: { top: 20, left: 60, right: 20, bottom: 40 },
-    xAxis: { type: 'category', data: report.sources.map(s => s.key), axisLabel: { color: AXIS_COLOR } },
+    xAxis: { type: 'category', data: report.sources.map(s => sourceLabel(s.key)), axisLabel: { color: AXIS_COLOR } },
     yAxis: { type: 'value', axisLabel: { color: AXIS_COLOR } },
     series: [{
       type: 'bar',

@@ -3,7 +3,7 @@ import { Plus, Minus, Home, RefreshCw, Pencil, Trash2, Download, Upload, Databas
 import {
   listKeywords, addKeyword, deleteKeyword,
   listWhitelistEntries, addWhitelistEntry, deleteWhitelistEntry,
-  listBatches, listEntriesByBatch, deleteBatch, countEntries,
+  listBatches, listEntriesByBatch, deleteBatch, deleteBatches, countEntries,
   type CategoryKeywordRow,
 } from '@/core/ledger'
 import type { ImportBatch, LedgerEntry } from '@/core/types'
@@ -20,6 +20,7 @@ import {
 } from '@/core/classify'
 import { RESERVED_SECONDARY } from '@/core/constants'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
+import { sourceLabel } from '@/core/parsers/registry'
 import { useI18n } from '@/i18n'
 
 function downloadBlob(data: BlobPart, filename: string, type: string) {
@@ -53,6 +54,7 @@ export default function RulesPage() {
   const [showBatchDelete, setShowBatchDelete] = useState(false)
   const [expandedBatch, setExpandedBatch] = useState<number | null>(null)
   const [batchRows, setBatchRows] = useState<LedgerEntry[]>([])
+  const [selectedBatchIds, setSelectedBatchIds] = useState<Set<number>>(new Set())
   const [batchMsg, setBatchMsg] = useState<string | null>(null)
   const [dbInfo, setDbInfo] = useState<DatabaseInfo | null>(null)
   const [snapshotMsg, setSnapshotMsg] = useState<string | null>(null)
@@ -292,6 +294,30 @@ export default function RulesPage() {
     setBatchRows(await listEntriesByBatch(id))
   }
 
+  const toggleBatchSelect = (id: number) => {
+    setSelectedBatchIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+  const allBatchSelected = batches.length > 0 && selectedBatchIds.size === batches.length
+  const toggleAllBatchSelect = () => {
+    setSelectedBatchIds(allBatchSelected ? new Set() : new Set(batches.map(b => b.id)))
+  }
+  const selectedEntryCount = batches
+    .filter(b => selectedBatchIds.has(b.id))
+    .reduce((sum, b) => sum + (b.inserted || 0), 0)
+
+  const clearBatchSelection = () => {
+    setSelectedBatchIds(prev => {
+      const next = new Set(prev)
+      next.clear()
+      return next
+    })
+  }
+
   const doDeleteBatch = async (b: ImportBatch) => {
     const ok = confirm(t("确定删除账单「{name}」？将同时删除它导入的 {n} 条流水，处理记录中仍保留删除痕迹。此操作不可恢复。", {
       name: b.filename, n: b.inserted,
@@ -299,6 +325,23 @@ export default function RulesPage() {
     if (!ok) return
     const n = await deleteBatch(b.id)
     setBatchMsg(t("✅ 已删除账单「{name}」及其 {n} 条流水", { name: b.filename, n }))
+    clearBatchSelection()
+    setExpandedBatch(null)
+    setBatchRows([])
+    await refresh()
+    setTimeout(() => setBatchMsg(null), 5000)
+  }
+
+  const doDeleteSelectedBatches = async () => {
+    const ids = [...selectedBatchIds]
+    if (!ids.length) return
+    const ok = confirm(t("确定删除选中的 {n} 份账单？将同时删除它们导入的 {m} 条流水，处理记录中仍保留删除痕迹。此操作不可恢复。", {
+      n: ids.length, m: selectedEntryCount,
+    }))
+    if (!ok) return
+    const r = await deleteBatches(ids)
+    setBatchMsg(t("✅ 已删除 {n} 份账单及其 {m} 条流水", { n: r.batches, m: r.entries }))
+    clearBatchSelection()
     setExpandedBatch(null)
     setBatchRows([])
     await refresh()
@@ -640,8 +683,24 @@ export default function RulesPage() {
         {showBatchDelete && (
           <div className="mt-4 border-t border-rule pt-4">
             <div className="text-xs text-muted mb-3">
-              {t("选择一份已导入的账单删除：该批次的流水会一起清除，分类规则和白名单不受影响。")}
+              {t("可勾选多份账单一键删除：选中批次的流水会一起清除，分类规则和白名单不受影响。")}
             </div>
+            {batches.length > 0 && (
+              <div className="flex items-center gap-3 flex-wrap mb-3 text-xs">
+                <label className="flex items-center gap-1 cursor-pointer">
+                  <input type="checkbox" checked={allBatchSelected} onChange={toggleAllBatchSelect} />
+                  {t("全选")}
+                </label>
+                <span className="text-muted">{t("已选 {n} 份账单，共 {m} 条流水", { n: selectedBatchIds.size, m: selectedEntryCount })}</span>
+                <button
+                  className="btn-danger btn text-xs px-2 py-1 flex items-center gap-1"
+                  disabled={!selectedBatchIds.size}
+                  onClick={doDeleteSelectedBatches}
+                >
+                  <Trash2 size={12} /> {t("删除选中")} ({selectedBatchIds.size})
+                </button>
+              </div>
+            )}
             {batchMsg && (
               <div className="mb-3 p-2 rounded-md border border-accent/40 bg-accent/10 text-xs">{batchMsg}</div>
             )}
@@ -654,13 +713,20 @@ export default function RulesPage() {
                   return (
                     <div key={b.id} className="border border-rule rounded-md overflow-hidden">
                       <div className="flex items-center gap-2 p-2.5 hover:bg-bg3/50 cursor-pointer" onClick={() => toggleBatch(b.id)}>
+                        <input
+                          type="checkbox"
+                          checked={selectedBatchIds.has(b.id)}
+                          onClick={e => e.stopPropagation()}
+                          onChange={() => toggleBatchSelect(b.id)}
+                          title={b.filename}
+                        />
                         {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                         <FileText size={15} className="text-muted" />
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-medium text-sm truncate">{b.filename}</span>
                             {b.owner && <span className="badge bg-blue/20 text-blue flex items-center gap-1"><User size={10} />{b.owner}</span>}
-                            <span className="badge bg-bg3 text-muted">{b.source}</span>
+                            <span className="badge bg-bg3 text-muted">{sourceLabel(b.source)}</span>
                           </div>
                           <div className="text-xs text-muted mt-1 flex items-center gap-3 flex-wrap">
                             <span>{formatDateTime(b.created_at)}</span>

@@ -81,11 +81,11 @@ function getRowMark(r: LedgerEntry): RowMark | null {
       'refund-unmatched': '退款未找到原单，保留为独立退款',
     }
     const why = review.reason === 'bank-unmatched' && review.platform
-      ? `银行账单疑似${review.platform}扣款，未找到平台对应`
+      ? `银行账单疑似${sourceLabel(review.platform)}扣款，未找到平台对应`
       : (reasonText[review.reason] || review.reason)
     const cands = fundingCandidatesOf(r)?.candidates || []
     const clue = cands.length
-      ? `；疑似混合支付订单 ${cands.length} 笔：` + cands.map(c => `${c.source} ¥${Number(c.amount).toFixed(2)} ${formatDateTime(c.occurred_at)}`).join('、') + '（仅查单线索，未自动抵消）'
+      ? `；疑似混合支付订单 ${cands.length} 笔：` + cands.map(c => `${sourceLabel(c.source)} ¥${Number(c.amount).toFixed(2)} ${formatDateTime(c.occurred_at)}`).join('、') + '（仅查单线索，未自动抵消）'
       : ''
     if (review.state === 'resolved') {
       return { kind: 'review', text: '存疑·已核实', full: `${why}；人工确认：${review.decision === 'dismissed' ? '标记误报' : '确认属实'}${review.note ? ' · ' + review.note : ''}`, tone: 'text-muted' }
@@ -107,7 +107,7 @@ function getRowMark(r: LedgerEntry): RowMark | null {
   }
   const dd = raw.__cross_dedup
   if (dd && typeof dd === 'object' && (dd as any).applied && !(dd as any).restored) {
-    return { kind: 'dedup', text: `跨平台去重·${String((dd as any).platform || '')}`, full: '与平台账单重复，已忽略银行扣款', tone: 'text-blue' }
+    return { kind: 'dedup', text: `跨平台去重·${sourceLabel(String((dd as any).platform || ''))}`, full: '与平台账单重复，已忽略银行扣款', tone: 'text-blue' }
   }
   const snapshot = raw.__refund_snapshot
   if (snapshot && typeof snapshot === 'object') {
@@ -377,7 +377,7 @@ export default function LedgerPage() {
     const splitBadge = split
       ? (() => {
           const parts = split.sources.map(p => {
-            if (p.kind === 'bank') return `${p.bankLabel || p.bank}${p.tail ? '(' + p.tail + ')' : ''}`
+            if (p.kind === 'bank') return `${sourceLabel(p.bankLabel || p.bank)}${p.tail ? '(' + p.tail + ')' : ''}`
             return p.label || p.raw
           }).join(' + ')
           return <span className="text-muted" title={`${t('收/付款方式')}: ${split.raw}　|　${t('金额不等时仅作查单线索，不自动抵消')}`}>
@@ -505,7 +505,7 @@ export default function LedgerPage() {
             <label className="text-xs text-muted block mb-1">{t("平台")}</label>
             <select value={source} onChange={e => { setSource(e.target.value); setPage(1) }} className="w-full">
               <option value="">{t("全部")}</option>
-              {dynSources.map(s => <option key={s} value={s}>{s}</option>)}
+              {dynSources.map(s => <option key={s} value={s}>{sourceLabel(s)}</option>)}
             </select>
           </div>
           <div>
