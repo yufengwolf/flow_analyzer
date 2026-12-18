@@ -33,10 +33,22 @@ npm run dev
 构建：
 
 ```bash
+npm ci
 npm run build
 ```
 
-产物在 `web/dist/`。Cloudflare Pages 建议配置：构建目录 `web`，构建命令 `npm run build`，输出目录 `dist`。
+产物在 `web/dist/`。
+
+Cloudflare Pages 推荐配置：
+
+| 字段 | 值 |
+|---|---|
+| Root directory | `web` |
+| Build command | `npm ci && npm run build` |
+| Build output directory | `dist` |
+| Node version | `20`（仓库 `.node-version` 已固定） |
+
+若 Root directory 留空，则改用：Build command `cd web && npm ci && npm run build`，输出目录 `web/dist`。必须显式安装依赖；`package.json` 在 `web/`，只跑 `cd web && npm run build` 会因缺少 `node_modules` 报 `tsc: not found`。
 
 ## 快速开始：py
 
