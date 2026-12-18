@@ -6,6 +6,7 @@ import type { Adapter } from './types'
 import { alipayAdapter } from './adapters/alipay'
 import { wechatAdapter } from './adapters/wechat'
 import { jdAdapter } from './adapters/jd'
+import { douyinAdapter } from './adapters/douyin'
 import { abcAdapter } from './adapters/abc'
 import { icbcAdapter } from './adapters/icbc'
 
@@ -13,6 +14,7 @@ export const ADAPTERS: Adapter[] = [
   alipayAdapter,
   wechatAdapter,
   jdAdapter,
+  douyinAdapter,
   abcAdapter,
   icbcAdapter,
 ]
@@ -49,15 +51,12 @@ export function isBankSource(source: string): boolean {
 }
 
 export function isPlatformSource(source: string): boolean {
-  // douyin 为历史 source：当前无解析器，但历史流水仍参与跨平台去重
-  const v = String(source || '').toLowerCase()
-  return inFamily(source, 'platform') || v === 'douyin' || source === '抖音'
+  return inFamily(source, 'platform')
 }
 
 /**
  * 文本兜底识别平台：银行摘要 / 对手 / 附言里出现平台名时命中。
- * 财付通=微信、京东商城/京东金融=京东；抖音保留仅为历史 source 的跨平台去重，
- * 当前无适配器，不参与存疑判定（见下方 supportedPlatformOfText）。
+ * 财付通=微信、京东商城/京东金融=京东；抖音适配器已接入，去重与存疑共用本表。
  */
 export const PLATFORM_TEXT_HINTS: { key: string; re: RegExp; sources: string[]; label: string }[] = [
   { key: 'alipay', re: /支付宝/, sources: ['alipay', '支付宝'], label: '支付宝' },
@@ -69,7 +68,7 @@ export const PLATFORM_TEXT_HINTS: { key: string; re: RegExp; sources: string[]; 
 /**
  * 银行行文本是否标注了「当前已支持平台」——存疑判定的唯一依据（ARCHITECTURE.md §4.2）。
  * 支持平台 = ADAPTERS 里 family='platform' 的适配器；新增平台适配器后自动纳入，
- * 无需再改第二处。抖音等无适配器的历史 source 返回 null → 记录唯一、不存疑。
+ * 无需再改第二处。无适配器的历史 source 返回 null → 记录唯一、不存疑。
  */
 export function supportedPlatformOfText(text: string): { key: string; label: string } | null {
   for (const p of PLATFORM_TEXT_HINTS) {
