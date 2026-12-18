@@ -25,6 +25,16 @@ import type { LedgerEntry } from './types'
 /** 银行退款回看窗口：24 小时绝对时间（可跨自然日），窗口过大会误配同金额交易 */
 export const BANK_REFUND_WINDOW_SECONDS = 24 * 3600
 
+/**
+ * 抖音退款窗口：
+ * - 平台侧退款多为月付订单原路退回，账单里没有可对应的订单号，只能按同对方 + 同金额 + 时间窗配对；
+ *   24 小时足够覆盖当日订单，且比 7 天更能避免同额误配。
+ * - 银行侧抖音退款存在「隔日分两笔退齐原单」的真实样本（455.18 → 215.57 + 239.61），
+ *   因此放宽到 7 天；仍被 同对方 + 同账户 + 金额不超过原单 + 累计不超额 四道约束锁死。
+ */
+export const DOUYIN_PLATFORM_REFUND_WINDOW_SECONDS = 24 * 3600
+export const DOUYIN_BANK_REFUND_WINDOW_SECONDS = 7 * 24 * 3600
+
 interface RawRefundMeta {
   applied?: boolean            // 已处理，跳过
   action?: 'net' | 'ignore' | 'standalone'
@@ -35,7 +45,7 @@ interface RawRefundMeta {
   note?: string                // 追加在原支出上的备注
   reason?: string              // 忽略/独立的原因
   refundId?: number            // 被净额化原单对应的退款 id
-  matchedBy?: 'order' | 'merchant' | 'window'
+  matchedBy?: 'order' | 'merchant' | 'window' | 'douyin-window'
   offset?: boolean            // 全额退款：原单与退款行一正一负均忽略，直接抵消
   closedOrder?: boolean       // 支付宝「交易关闭」原单：因全额退款而关闭，非无效订单
 }
@@ -99,12 +109,17 @@ function setRefundMeta(db: FlowDB, entry: LedgerEntry, meta: RawRefundMeta): voi
 
 /** 原单是否真实有效的支出（可被退款冲减） */
 function isValidExpense(entry: LedgerEntry, raw: Record<string, unknown>): boolean {
+  if (!(Number(entry.amount) > 0)) return false
+  // 抖音 PDF 的「收/支/其他」就是方向，状态列没有「交易成功」这种写法。
+  if (entry.source === 'douyin') {
+    return String(raw['收/支/其他'] ?? '') === '支出' && !raw.__not_counted
+  }
   const dir = String(raw['收/支'] ?? '')
   const status = String(raw['交易状态'] ?? entry.status ?? '')
-  return dir === '支出' && /^(交易成功|支付成功|代付成功)$/.test(status) && Number(entry.amount) > 0
+  return dir === '支出' && /^(交易成功|支付成功|代付成功)$/.test(status)
 }
 
-interface TargetHit { entry: LedgerEntry; how: 'order' | 'merchant' | 'window' }
+interface TargetHit { entry: LedgerEntry; how: 'order' | 'merchant' | 'window' | 'douyin-window' }
 
 /** 同订单号退款是否已凑齐「交易关闭」原单：支付宝全额退款会把原单状态改成交易关闭 */
 type ClosedFullCheck = (e: LedgerEntry, raw: Record<string, unknown>) => boolean
@@ -184,6 +199,104 @@ function findBankWindowTarget(
   return best
 }
 
+/** 抖音平台退款行：退款角色标记 / 商品说明 / 收付款方式任一命中即可 */
+function isDouyinRefundRow(entry: LedgerEntry, raw: Record<string, unknown>): boolean {
+  if (entry.source !== 'douyin') return false
+  return raw.__refund_role === 'refund'
+    || /退款/.test(String(raw['商品说明'] ?? ''))
+    || /退款/.test(String(raw['收/付款方式'] ?? entry.payment_method ?? ''))
+}
+
+/** 银行侧抖音退款：摘要或对方含抖音，且是真实退款入账 */
+function isDouyinBankRefundRow(entry: LedgerEntry, raw: Record<string, unknown>): boolean {
+  if (!isBankSource(entry.source)) return false
+  const status = String(raw['摘要'] ?? raw['交易摘要'] ?? entry.description ?? '')
+  if (!isBankRefund(status, Number(entry.amount))) return false
+  const text = [raw['对方户名'], raw['对手信息'], raw['交易附言'], entry.counterparty]
+    .map(v => String(v ?? '')).join(' ')
+  return /抖音/.test(text)
+}
+
+/**
+ * 抖音平台退款兜底：账单里的退款单号与原单号不是同一个号，按
+ * 同来源 + 同对方 + 同金额（不超过原单）+ 退款前 24 小时最近一笔支出配对。
+ */
+function findDouyinWindowTarget(
+  refund: LedgerEntry,
+  candidates: LedgerEntry[],
+  rawOf: (e: LedgerEntry) => Record<string, unknown>,
+): TargetHit | null {
+  if (refund.source !== 'douyin') return null
+  const cents = Math.round(Number(refund.amount) * 100)
+  if (!(cents > 0)) return null
+  const refundTime = toEpoch(refund.occurred_at)
+  if (!Number.isFinite(refundTime)) return null
+  const rraw = rawOf(refund)
+  const cp = normalize(refund.counterparty || String(rraw['交易对方'] ?? ''))
+
+  let best: TargetHit | null = null
+  let bestDiff = Infinity
+  for (const e of candidates) {
+    if (e.id === refund.id || e.source !== 'douyin') continue
+    if (e.direction !== 'expense' || !(Number(e.amount) > 0)) continue
+    const er = rawOf(e)
+    if (String(er['收/支/其他'] ?? '') !== '支出') continue
+    if (Math.round(Number(e.amount) * 100) < cents) continue
+    const used = er.__refund_applied as RawRefundMeta | undefined
+    if (used?.offset && typeof used.refundId === 'number') continue
+    const ecp = normalize(e.counterparty || String(er['交易对方'] ?? ''))
+    if (cp && ecp && cp !== ecp) continue
+    const t = toEpoch(e.occurred_at)
+    const diff = (refundTime - t) / 1000
+    if (!Number.isFinite(diff) || diff < 0 || diff > DOUYIN_PLATFORM_REFUND_WINDOW_SECONDS) continue
+    if (diff < bestDiff) { best = { entry: e, how: 'douyin-window' }; bestDiff = diff }
+  }
+  return best
+}
+
+/**
+ * 银行侧抖音退款配对：同对方 + 同账户 + 退款金额不超过原单 + 退款前 7 天。
+ * 与 findBankWindowTarget 的区别：允许多笔部分退款逐笔退齐同一原单（真实样本隔日两笔）。
+ */
+function findDouyinBankWindowTarget(
+  refund: LedgerEntry,
+  candidates: LedgerEntry[],
+  rawOf: (e: LedgerEntry) => Record<string, unknown>,
+): TargetHit | null {
+  if (!isBankSource(refund.source)) return null
+  const cents = Math.round(Number(refund.amount) * 100)
+  if (!(cents > 0)) return null
+  const refundTime = toEpoch(refund.occurred_at)
+  if (!Number.isFinite(refundTime)) return null
+  const rraw = rawOf(refund)
+  const cp = normalize(refund.counterparty || String(rraw['对方户名'] ?? rraw['对手信息'] ?? ''))
+  const scope = String(rraw.__account_scope ?? rraw['卡号'] ?? rraw['账户'] ?? '')
+
+  let best: TargetHit | null = null
+  let bestDiff = Infinity
+  for (const e of candidates) {
+    if (e.id === refund.id || !isBankSource(e.source)) continue
+    if (e.direction !== 'expense' || !(Number(e.amount) > 0)) continue
+    const er = rawOf(e)
+    const used = er.__refund_applied as RawRefundMeta | undefined
+    // 原单可能已被前一笔部分退款改成净额；累计判断必须用原始金额
+    const original = Math.round(Number(used?.originalAmount ?? e.amount) * 100)
+    if (original < cents) continue
+    if (used?.offset && typeof used.refundId === 'number') continue
+    const refunded = Math.round(Number(used?.totalRefunded ?? 0) * 100)
+    if (refunded + cents > original) continue
+    const t = toEpoch(e.occurred_at)
+    const diff = (refundTime - t) / 1000
+    if (!Number.isFinite(diff) || diff < 0 || diff > DOUYIN_BANK_REFUND_WINDOW_SECONDS) continue
+    const ecp = normalize(e.counterparty || String(er['对方户名'] ?? er['对手信息'] ?? ''))
+    if (cp && ecp && cp !== ecp) continue
+    const escope = String(er.__account_scope ?? er['卡号'] ?? er['账户'] ?? '')
+    if (scope && escope && scope !== escope) continue
+    if (diff < bestDiff) { best = { entry: e, how: 'douyin-window' }; bestDiff = diff }
+  }
+  return best
+}
+
 /** 生成追加到原支出的备注：部分退款写净额，全额退款写正负抵消 */
 function buildNote(original: number, refunded: number, after: number, refundTime: string, fullyOffset: boolean): string {
   const d = (refundTime || '').slice(0, 16).replace('T', ' ')
@@ -250,7 +363,9 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
     const amt = Number(e.amount)
     if (!(amt > 0) || isDedupActive(e)) return false
     const status = refundStatusOf(e, raw)
-    return /退款成功/.test(status) || (isBankSource(e.source) && isBankRefund(status, amt))
+    return /退款成功/.test(status)
+      || (isBankSource(e.source) && isBankRefund(status, amt))
+      || isDouyinRefundRow(e, raw)
   }
 
   const refunds = all.filter(e => isRefundLike(e, rawOf(e)))
@@ -340,7 +455,13 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
     let closed: TargetHit | null = null
     let invalid: TargetHit | null = null
     if (isBankSource(r.source)) {
-      valid = findBankWindowTarget(r, candidates, rawOf)
+      valid = isDouyinBankRefundRow(r, rawOf(r))
+        ? findDouyinBankWindowTarget(r, candidates, rawOf)
+        : findBankWindowTarget(r, candidates, rawOf)
+    } else if (r.source === 'douyin') {
+      // 抖音退款单号与原单号不同，先用订单号试，落空再走同对方 + 同金额 + 时间窗
+      ;({ valid, closed, invalid } = findTarget(r, candidates, rawOf, isClosedFull))
+      if (!valid && !closed && !invalid) valid = findDouyinWindowTarget(r, candidates, rawOf)
     } else {
       ;({ valid, closed, invalid } = findTarget(r, candidates, rawOf, isClosedFull))
     }
@@ -392,6 +513,17 @@ export async function reconcileRefunds(): Promise<RefundPairResult> {
       target.category = targetCategory
       target.subcategory = targetSubcategory
       target.direction = targetDirection
+
+      // 抖音退款行本身写「退款」，没有卡尾号；把原单的银行卡锚点抄过来，
+      // 让跨平台去重能把「抖音退款行」和「银行退款入账」也认作同一笔。
+      if (r.source === 'douyin') {
+        const rraw = rawOf(r)
+        if (!rraw.__funding_source && targetRaw.__funding_source) {
+          rraw.__funding_source = targetRaw.__funding_source
+          db.run('UPDATE ledger_entries SET raw_json = ? WHERE id = ?', [JSON.stringify(rraw), r.id])
+          r.raw_json = JSON.stringify(rraw)
+        }
+      }
 
       setRefundMeta(db, r, {
         applied: true, action: 'net', targetId: target.id, originalAmount: original,

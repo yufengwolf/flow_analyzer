@@ -186,7 +186,7 @@ flowchart LR
 | 小额容差 | 仅同卡尾号下允许差额 ≤ 5 元且 ≤ 金额的 5% |
 | 合并扣款 | 银行一笔 = 同卡尾号 + ±5 分钟窗内 2–8 条平台支出原始金额之和（精确到分） |
 
-参与行：平台侧 `expense` 无条件参与，其余方向带银行卡资金标记也参与；银行侧 `expense / income` 参与（含带 `ignore` 分类或退款标记的行）。撤销写 `restored=true`，不再自动重配。
+参与行：平台侧 `expense` 无条件参与，其余方向带银行卡资金标记也参与；银行侧 `expense / income` 参与（含带 `ignore` 分类或退款标记的行）。撤销写 `restored=true`，不再自动重配。抖音 PDF 的 `金额（元）` / `收/支/其他` 与表格列等价读取；退款行继承原单 `__funding_source` 后，银行退款入账也能按卡尾号去重。
 
 ### 6.3 退款对账
 
@@ -195,7 +195,9 @@ flowchart LR
 | 场景 | 规则 |
 |---|---|
 | 平台退款 | 仅 `退款成功` / `已退款` 且金额 > 0；按主单号 / 商家订单号找原单 |
+| 抖音平台退款 | `__refund_role` / 商品说明 / 收付款方式命中退款；退款单号与原单号不同，按同对方 + 不超过原单金额 + 退款前 24 小时最近原单配对；原单有卡尾号时抄给退款行 |
 | 银行退款 | 摘要含退款；按同金额 + 同对方 + 同账户 + 退款前 24 小时最近支出配对；不读订单号 |
+| 银行侧抖音退款 | 对方 / 摘要含抖音；同对方 + 同账户 + 累计退款不超过原单 + 退款前 7 天，允许隔日分笔退齐同一原单 |
 | 部分退款 | 原单金额改净额，方向仍为 `expense`；退款行 `category=ignore` |
 | 全额退款 | 原单与退款行保留一正一负原金额，`offset=true`，两笔 `ignore` 且不计入 |
 | 交易关闭 + 同单退款凑齐 | 按全额抵消处理；真无效订单仍两边忽略 |
@@ -205,6 +207,8 @@ flowchart LR
 ### 6.4 内部转账
 
 `reconcileInternalTransfers()` 处理银行把支付渠道写成对方户名的情况：银行行、金额分位相同、时间差 ≤ 90 秒、原始收 / 支方向相反、一侧对方名命中白名单。命中后归一对方名、两侧 `ignore`，写 `__internal_transfer`，支持撤销。
+
+抖音不涉及这套「白名单双向配对」：抖音月付消费是真实支出，记录在平台侧；经银行还款时，银行行 `抖音月付` / `抖音钱包内还款` 由清偿词库标记 `ignore`，平台侧没有还款行可配时也只忽略银行这一笔，不倒扣原消费。
 
 ### 6.5 存疑
 
@@ -230,6 +234,7 @@ flowchart LR
 - 否则命中 `consumeRepay` 词 → `category=ignore` + `__settlement` 生效。
 - 方向不变；`isCounted()` 排除；撤销后恢复原分类并重新计入。
 - 存疑扫描跳过带生效 `__settlement` 的行。
+- 抖音：`consumeRepay` 含 `抖音月付`；银行行 `抖音月付 134.83`、`抖音钱包内还款 505.83` 均不计收支。平台账单里的月付消费照常计支出；若将来出现平台侧还款行，同样按词库忽略。
 
 ### 6.7 混合支付
 
@@ -295,11 +300,11 @@ flowchart LR
 
 | 类别 | 命令 / 文件 | 作用 |
 |---|---|---|
-| 单元测试 | `npm test` | 方向、大类闸门、账户作用域、分类、内部转账、报表、审计、清偿、存疑、混合支付、种子回退 |
+| 单元测试 | `npm test` | 方向、大类闸门、抖音提取/退款配对、账户作用域、分类、内部转账、报表、审计、清偿、存疑、混合支付、种子回退 |
 | 大类闸门 | `npm run check:major-class` | 闸门、兜底、退款侧、白名单 |
 | 浏览器回归 | `npm run check:ledger-views` / `check:cross-dedupe` / `check:review-browser` 等 | 真实 Chrome headless 验证 UI 与数据库 |
 | PDF 解析 | `npm run check:abc-pdf` / `check:icbc-pdf` / `check:douyin-pdf` | PDF 解析、坐标切列、水印过滤、余额链、退款识别 |
-| 真实账单 | `npm run check:real-major-class` / `check:real-funding-dedupe` | 本机真实账单端到端回归 |
+| 真实账单 | `npm run check:real-major-class` / `check:real-funding-dedupe` / `check:real-douyin-reconcile` | 本机真实账单端到端回归 |
 
 ## 11. 源码索引
 
@@ -316,7 +321,7 @@ flowchart LR
 | 对账 | 混合支付候选 | `web/src/core/fundingCandidate.ts` |
 | 数据 | 数据库行类型 | `web/src/core/types.ts` |
 | 统计 | 计入口径 | `web/src/core/counting.ts` |
-| 对账 | 退款 / 去重 / 内部转账 | `web/src/core/{refunds,crossDedupe,internalTransfer}.ts` |
+| 对账 | 退款 / 去重 / 内部转账 | `web/src/core/{refunds,crossDedupe,internalTransfer}.ts`；抖音退款与卡尾号匹配同在 `refunds.ts` / `crossDedupe.ts` |
 | 分类 | 闸门 / 关键词 / 重算 | `web/src/core/classify.ts` |
 | 分类 | 常量 / 规则加载 | `web/src/core/constants.ts`、`web/src/core/taxonomy.ts` |
 | 报表 | 聚合 / 趋势 / 洞察 | `web/src/core/{reports,analytics,insights}.ts` |

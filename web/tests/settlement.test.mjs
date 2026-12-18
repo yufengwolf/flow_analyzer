@@ -12,7 +12,7 @@ const cleanup = () => fs.rmSync(tmp, { recursive: true, force: true })
 process.on('exit', cleanup)
 
 const cfg = {
-  consumeRepay: ['信用卡还款', '花呗还款', '白条还款', '月付还款', '还款', '代还', '偿还', '归还', '结清'],
+  consumeRepay: ['信用卡还款', '花呗还款', '白条还款', '月付还款', '抖音月付', '还款', '代还', '偿还', '归还', '结清'],
   keep: ['房贷', '房屋贷款', '月供', '车贷', '汽车贷款', '购车贷款', '按揭'],
 }
 
@@ -42,6 +42,7 @@ const m = require(out)
   assert.equal(m.detectConsumeRepay(texts('花呗还款'), cfg)?.word, '花呗还款')
   assert.equal(m.detectConsumeRepay(texts('京东白条还款'), cfg)?.word, '白条还款')
   assert.equal(m.detectConsumeRepay(texts('美团月付还款'), cfg)?.word, '月付还款')
+  assert.equal(m.detectConsumeRepay(texts('消费', '抖音月付'), cfg)?.word, '抖音月付', '银行侧抖音月付还款不计收支')
   assert.equal(m.detectConsumeRepay(texts(''), cfg), null, '空文本不命中')
   assert.equal(m.detectConsumeRepay(texts('POS消费'), cfg), null, '普通消费不命中')
   // keep 优先：房贷还款含"还款"但整行保留

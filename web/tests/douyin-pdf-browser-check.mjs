@@ -174,6 +174,8 @@ print(json.dumps({
  'by_source': c.execute("select source,count(*) from ledger_entries group by 1").fetchall(),
  'by_direction': c.execute("select direction,count(*) from ledger_entries group by 1").fetchall(),
  'refunds': c.execute("select count(*) from ledger_entries where json_extract(raw_json,'$.__refund_role')='refund'").fetchone()[0],
+ 'paired_refunds': c.execute("select count(*) from ledger_entries where json_extract(raw_json,'$.__refund_applied.action')='net'").fetchone()[0],
+ 'standalone_refunds': c.execute("select count(*) from ledger_entries where json_extract(raw_json,'$.__refund_applied.action')='standalone'").fetchone()[0],
  'funded': c.execute("select count(*) from ledger_entries where json_extract(raw_json,'$.__funding_source.bank') is not null").fetchone()[0],
  'sample': c.execute("select occurred_at,amount,direction,counterparty,order_id,payment_method from ledger_entries where order_id=?", ('TP2023100413061206047826088887',)).fetchone(),
 }, ensure_ascii=False))`
@@ -184,6 +186,8 @@ print(json.dumps({
   assert.deepEqual(db.by_source, [['douyin', 31]])
   assert.deepEqual(db.by_direction, [['expense', 26], ['income', 5]])
   assert.equal(db.refunds, 5, '退款行应写 __refund_role')
+  assert.equal(db.paired_refunds, 2, '18.50 / 17.70 两笔退款应配对到当月月付原单')
+  assert.equal(db.standalone_refunds, 3, '2024 三笔 29.90 原单不在账单内，保留独立退款')
   assert.equal(db.funded, 13, '银行卡付款行应写 __funding_source')
   assert.deepEqual(db.sample, ['2023-10-04 13:06:16', 35.8, 'expense', '抖音生活服务', 'TP2023100413061206047826088887', '工商银行借记卡(5600)'])
 

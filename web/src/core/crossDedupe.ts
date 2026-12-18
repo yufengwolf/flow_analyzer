@@ -155,14 +155,15 @@ function platformOfText(text: string): { sources: string[]; label: string } | nu
  * 银行那笔合并扣款对应的是原始支付总额，只有用原值相加才能对上。
  */
 function rawCentsOf(e: LedgerEntry, raw: Record<string, unknown>): number {
-  const v = raw['金额'] ?? raw['交易金额'] ?? e.amount
+  const v = raw['金额'] ?? raw['交易金额'] ?? raw['金额（元）'] ?? e.amount
   const n = Number(String(v).replace(/,/g, ''))
   return Number.isFinite(n) ? Math.round(Math.abs(n) * 100) : Math.round(Math.abs(Number(e.amount)) * 100)
 }
 
 /** 平台行原始方向是否为「支出」（用原始收/支字段，不看被对账改过的 direction） */
 function isRawExpense(raw: Record<string, unknown>): boolean {
-  return String(raw['收/支'] ?? '') === '支出' || String(raw['收/支'] ?? '') === '付款'
+  const v = String(raw['收/支'] ?? raw['收/支/其他'] ?? '')
+  return v === '支出' || v === '付款'
 }
 
 /**
