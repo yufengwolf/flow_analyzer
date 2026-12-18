@@ -10,6 +10,7 @@ dist/
 # 用户级分类 / 白名单：本地私有，不进仓库 / 不上传
 /public/seeds/keywords.user.json
 /public/seeds/family_accounts.user.json
+/public/seeds/settlements.user.json
 
 # Python
 __pycache__/
