@@ -43,6 +43,16 @@ export interface BalanceCheck {
   issues: BalanceIssue[]
 }
 
+/** 银行页尾合并收支统计校验：声明值（账单印数）vs 解析行合计 */
+export interface TotalsCheck {
+  declaredIncome: number | null
+  declaredExpense: number | null
+  parsedIncome: number
+  parsedExpense: number
+  incomeOk: boolean
+  expenseOk: boolean
+}
+
 export interface TableData {
   columns: string[]
   rows: string[][]
@@ -68,6 +78,7 @@ export interface ParseOutcome {
   skipped: number
   rows: ParsedRow[]
   balanceCheck?: BalanceCheck
+  totalsCheck?: TotalsCheck
 }
 
 export interface ParseResult extends ParseOutcome {

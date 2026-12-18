@@ -6,7 +6,7 @@ import { ADAPTERS, adapterOf } from './registry'
 import { readPdf } from './shared/pdf'
 import { readTable } from './shared/text'
 
-export type { ParsedRow, BalanceCheck, ParseResult } from './types'
+export type { ParsedRow, BalanceCheck, TotalsCheck, ParseResult } from './types'
 
 /** 文件夹导入时筛出可能是账单的文件；平台不靠文件名判断 */
 export function isBillFile(name: string): boolean {

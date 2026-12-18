@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "node tests/p0.test.mjs && node tests/major-class.test.mjs && node tests/douyin-pdf.test.mjs && node tests/douyin-reconcile.test.mjs && node tests/settlement.test.mjs && node tests/funding-split.test.mjs && node tests/funding-candidate.test.mjs && node tests/review.test.mjs && node tests/account-scope.test.mjs && node tests/taxonomy-layers.test.mjs && node tests/seed-fallback.test.mjs && node tests/internal-transfer.test.mjs && node tests/report-views.test.mjs && node tests/audit.test.mjs",
+    "test": "node tests/p0.test.mjs && node tests/major-class.test.mjs && node tests/douyin-pdf.test.mjs && node tests/douyin-reconcile.test.mjs && node tests/cmb-pdf.test.mjs && node tests/settlement.test.mjs && node tests/funding-split.test.mjs && node tests/funding-candidate.test.mjs && node tests/review.test.mjs && node tests/account-scope.test.mjs && node tests/taxonomy-layers.test.mjs && node tests/seed-fallback.test.mjs && node tests/internal-transfer.test.mjs && node tests/report-views.test.mjs && node tests/audit.test.mjs",
     "check:settlement": "node tests/settlement.test.mjs",
     "check:funding-split": "node tests/funding-split.test.mjs",
     "check:funding-split-browser": "node tests/funding-split-browser-check.mjs",
@@ -25,6 +25,7 @@
     "check:abc-pdf": "node tests/abc-pdf-browser-check.mjs",
     "check:icbc-pdf": "node tests/icbc-pdf-browser-check.mjs",
     "check:douyin-pdf": "node tests/douyin-pdf-browser-check.mjs",
+    "check:cmb-pdf": "node tests/cmb-pdf-browser-check.mjs",
     "check:douyin-reconcile": "node tests/douyin-reconcile.test.mjs",
     "check:real-douyin-reconcile": "node tests/real-douyin-reconcile.mjs",
     "check:cross-dedupe": "node tests/cross-dedupe-browser-check.mjs",

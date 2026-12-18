@@ -9,6 +9,7 @@ import { jdAdapter } from './adapters/jd'
 import { douyinAdapter } from './adapters/douyin'
 import { abcAdapter } from './adapters/abc'
 import { icbcAdapter } from './adapters/icbc'
+import { cmbAdapter } from './adapters/cmb'
 
 export const ADAPTERS: Adapter[] = [
   alipayAdapter,
@@ -17,6 +18,7 @@ export const ADAPTERS: Adapter[] = [
   douyinAdapter,
   abcAdapter,
   icbcAdapter,
+  cmbAdapter,
 ]
 
 export function adapterOf(key: string): Adapter | undefined {
@@ -32,6 +34,7 @@ const SOURCE_ALIASES: Record<string, string> = {
   douyin: '抖音', 抖音: '抖音',
   abc: '农业银行', 农业银行: '农业银行', abc银行: '农业银行',
   icbc: '工商银行', 工商银行: '工商银行', icbc银行: '工商银行',
+  cmb: '招商银行', 招商银行: '招商银行', cmb银行: '招商银行',
 }
 
 export function sourceLabel(source: string, fallback = '-'): string {

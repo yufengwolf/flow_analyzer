@@ -14,7 +14,7 @@ import { reconcileCrossDedupe } from '@/core/crossDedupe'
 import { reconcileInternalTransfers } from '@/core/internalTransfer'
 import { reconcileReview } from '@/core/review'
 import { reconcileFundingCandidates } from '@/core/fundingCandidate'
-import type { ParsedRow, BalanceCheck } from '@/core/parsers/detect'
+import type { ParsedRow, BalanceCheck, TotalsCheck } from '@/core/parsers/detect'
 import { formatAmount, formatDateTime, formatDirection, directionColor } from '@/utils/format'
 import { useI18n } from '@/i18n'
 
@@ -34,6 +34,7 @@ interface FileState {
   message?: string
   rows: ParsedRow[]
   balanceCheck?: BalanceCheck  // 银行账单余额链校验结果
+  totalsCheck?: TotalsCheck    // 银行页尾合并收支校验结果
   skippedByFilter?: boolean  // 文件夹里被过滤掉的非账单文件，仅提示不解析
   zeroFiltered?: number      // 解析后过滤掉的 0 元记录
 }
@@ -103,7 +104,7 @@ export default function ImportPage() {
         // 预分类
         await classifyRows({ rows, owner: '' })
         setFiles(curr => curr.map((f, k) => k === idx
-          ? { ...f, status: 'ready', source: result.source, sourceLabel: result.label, rows, balanceCheck: result.balanceCheck, zeroFiltered } : f))
+          ? { ...f, status: 'ready', source: result.source, sourceLabel: result.label, rows, balanceCheck: result.balanceCheck, totalsCheck: result.totalsCheck, zeroFiltered } : f))
       } catch (e: any) {
         setFiles(curr => curr.map((f, k) => k === idx
           ? { ...f, status: 'error', message: String(e?.message ?? e) } : f))
@@ -238,7 +239,7 @@ export default function ImportPage() {
         if (rr.unmatched) refundMsg += `，${rr.unmatched} 笔独立退款`
         if (rr.retried) refundMsg += `，重试独立退款 ${rr.retried} 笔`
       }
-    } catch (e) {
+    } catch {
       refundMsg = ' · 退款对账失败（流水已导入，可重新导入该账单重试）'
     }
 
@@ -310,7 +311,7 @@ export default function ImportPage() {
   return (
     <div className="px-[5%] py-6">
       <h1 className="text-2xl font-bold mb-1">{t("📥 导入账单")}</h1>
-      <p className="text-muted mb-6">{t("支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv）及农业银行 / 工商银行 / 抖音支付 PDF 明细，可自动识别平台。可单文件多选，也可直接选文件夹批量导入。")}</p>
+      <p className="text-muted mb-6">{t("支持支付宝 / 微信 / 京东导出文件（.xlsx / .csv）及农业银行 / 工商银行 / 招商银行 / 抖音支付 PDF 明细，可自动识别平台。可单文件多选，也可直接选文件夹批量导入。")}</p>
 
       {/* 归属人 */}
       <div className="card mb-6">
@@ -408,6 +409,9 @@ export default function ImportPage() {
                       {f.balanceCheck?.checked ? (f.balanceCheck.issues.length > 0
                         ? <span className="text-accent2 flex items-center gap-1"><AlertCircle size={12} /> {t("余额校验 {n} 行异常", { n: f.balanceCheck.issues.length })}</span>
                         : <span className="text-muted">· {t("余额校验通过")}</span>) : null}
+                      {f.totalsCheck && (f.totalsCheck.incomeOk && f.totalsCheck.expenseOk
+                        ? <span className="text-muted">· {t("合并统计校验通过")}</span>
+                        : <span className="text-accent2 flex items-center gap-1"><AlertCircle size={12} /> {t("合并统计校验异常")}</span>)}
                     </>}
                     {f.status === 'error' && <span className="text-accent2 flex items-center gap-1"><AlertCircle size={12} /> {f.message}</span>}
                     {f.status === 'pending' && <span className="text-muted">{t("等待中")}</span>}
@@ -443,6 +447,17 @@ export default function ImportPage() {
               {t("余额校验发现 {n} 行不连续：{times}。请核对原始账单后再导入。", {
                 n: activeFile.balanceCheck.issues.length,
                 times: activeFile.balanceCheck.issues.slice(0, 3).map(x => formatDateTime(x.occurred_at)).join('、'),
+              })}
+            </div>
+          )}
+          {activeFile?.totalsCheck && !(activeFile.totalsCheck.incomeOk && activeFile.totalsCheck.expenseOk) && (
+            <div className="mb-3 p-2 rounded border border-accent2/40 bg-accent2/10 text-xs text-accent2">
+              <AlertCircle size={13} className="inline mr-1" />
+              {t("合并统计校验异常：账单收入 {di} / 解析 {pi}，账单支出 {de} / 解析 {pe}。请核对原始账单。", {
+                di: activeFile.totalsCheck.declaredIncome ?? '-',
+                pi: activeFile.totalsCheck.parsedIncome,
+                de: activeFile.totalsCheck.declaredExpense ?? '-',
+                pe: activeFile.totalsCheck.parsedExpense,
               })}
             </div>
           )}

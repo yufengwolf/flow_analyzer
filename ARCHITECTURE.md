@@ -92,27 +92,32 @@ flowchart LR
 | 抖音 | `douyin` | PDF | platform | PDF 正文含 `支付交易流水 / 抖音支付 / 商家单号` | `auto` |
 | 农业银行 | `abc` | PDF | bank | PDF 正文含 `中国农业银行` | `row` |
 | 工商银行 | `icbc` | PDF | bank | PDF 正文含 `中国工商银行` | `row` |
+| 招商银行 | `cmb` | PDF | bank | PDF 正文含 `招商银行交易流水` | `row` |
 
-`detect.ts` 按文件类型遍历适配器；表格用表头必填列匹配，PDF 用正文特征串识别后按坐标切列。抖音 PDF 的正文为轴对齐横向页，斜向水印/印章文字按文字方向排除，页脚「说明：」与页码作为行边界。导入时指定 `sourceHint` 则跳过试探并校验该适配器。
+`detect.ts` 按文件类型遍历适配器；表格用表头必填列匹配，PDF 用正文特征串识别后按坐标切列。工行 PDF 为旋转页，斜向水印按文字方向排除；抖音 PDF 为轴对齐横向页，斜向水印/印章文字按文字方向排除，页脚「说明：」与页码作为行边界；招行 PDF 为正向 A4 页，红色印章水印是图形不在文本层，仍过滤非轴对齐文本作防御，页尾「合并统计」作收支校验。导入时指定 `sourceHint` 则跳过试探并校验该适配器。
 
 ### 4.2 字段映射
 
-| 统一字段 | 支付宝 | 微信 | 京东 | 抖音 PDF | 农行 PDF | 工行 PDF |
-|---|---|---|---|---|---|---|
-| `occurred_at` | `交易时间` | `交易时间` | `交易时间` | `交易时间` | `交易日期` + `交易时间` | `交易日期`（含时间格） |
-| `amount` | `金额` | `金额(元)`；`已退款¥X` 取净额 | `金额`；支持退款后缀 | `金额（元）` 取绝对值 | `交易金额` 取绝对值 | `收入/支出金额` 取绝对值 |
-| `direction` | `收/支` 映射；退款状态改 `income` | 同左 | 同左 | `收/支/其他` 映射；`其他` → `neutral` | 金额符号；退款摘要改 `income` | 同左 |
-| `source` | `alipay` | `wechat` | `jd` | `douyin` | `abc` | `icbc` |
-| `counterparty` | `交易对方` | `交易对方` | `商户名称` | `交易对方` | `对手信息` | `对方户名` |
-| `description` | `商品说明` | `商品` | `交易说明` | `商品说明` | `交易附言` / `交易摘要` | `摘要` / `对方户名` |
-| `raw_category` | `交易分类` | `交易类型` | `交易分类` | `交易对方` | `交易摘要` | `摘要` |
-| `payment_method` | `收/付款方式` | `支付方式` | `收/付款方式` | `收/付款方式` | `交易渠道` | `渠道` |
-| `status` | `交易状态` | `当前状态` | `交易状态` | `收/支/其他` 原文 | `交易摘要` | `摘要` |
-| `order_id` | `交易订单号` / `商家订单号` | `交易单号` / `商户单号` | `交易订单号` / `商户订单号` | `交易单号`（`商家单号` 留原始元数据） | `日志号` | `序号` |
-| `funding_source` | `parseFundingFromPayment()` | 同左 | 同左 | `parseFundingFromPayment()` | `parseFundingFromAccount()` 取末 4 位 | 同左 |
-| `__funding_split` | `parseFundingSplit()` | 同左 | 同左 | `parseFundingSplit()` | — | — |
+| 统一字段 | 支付宝 | 微信 | 京东 | 抖音 PDF | 农行 PDF | 工行 PDF | 招行 PDF |
+|---|---|---|---|---|---|---|---|
+| `occurred_at` | `交易时间` | `交易时间` | `交易时间` | `交易时间` | `交易日期` + `交易时间` | `交易日期`（含时间格） | `记账日期`（补 `00:00:00`） |
+| `amount` | `金额` | `金额(元)`；`已退款¥X` 取净额 | `金额`；支持退款后缀 | `金额（元）` 取绝对值 | `交易金额` 取绝对值 | `收入/支出金额` 取绝对值 | `交易金额` 取绝对值 |
+| `direction` | `收/支` 映射；退款状态改 `income` | 同左 | 同左 | `收/支/其他` 映射；`其他` → `neutral` | 金额符号；退款摘要改 `income` | 同左 | 金额符号（`+` 收入 / `-` 支出） |
+| `source` | `alipay` | `wechat` | `jd` | `douyin` | `abc` | `icbc` | `cmb` |
+| `counterparty` | `交易对方` | `交易对方` | `商户名称` | `交易对方` | `对手信息` | `对方户名` | `对手信息` |
+| `description` | `商品说明` | `商品` | `交易说明` | `商品说明` | `交易附言` / `交易摘要` | `摘要` / `对方户名` | `客户摘要` / `交易摘要` |
+| `raw_category` | `交易分类` | `交易类型` | `交易分类` | `交易对方` | `交易摘要` | `摘要` | `交易摘要` |
+| `payment_method` | `收/付款方式` | `支付方式` | `收/付款方式` | `收/付款方式` | `交易渠道` | `渠道` | — |
+| `status` | `交易状态` | `当前状态` | `交易状态` | `收/支/其他` 原文 | `交易摘要` | `摘要` | `交易摘要` |
+| `order_id` | `交易订单号` / `商家订单号` | `交易单号` / `商户单号` | `交易订单号` / `商户订单号` | `交易单号`（`商家单号` 留原始元数据） | `日志号` | `序号` | — |
+| `funding_source` | `parseFundingFromPayment()` | 同左 | 同左 | `parseFundingFromPayment()` | `parseFundingFromAccount()` 取末 4 位 | 同左 | `parseFundingFromAccount()` 取末 4 位 |
+| `__funding_split` | `parseFundingSplit()` | 同左 | 同左 | `parseFundingSplit()` | — | — | — |
 
-银行行没有真实订单号，`order_id` 仅作行标识；退款配对不读该字段。抖音 PDF 的 `交易单号` 是平台真实单号，退款按 `__refund_role` 标记，方向保留账单事实 `income`，报表按负支出冲减。
+银行行没有真实订单号，`order_id` 仅作行标识；退款配对不读该字段。抖音 PDF 的 `交易单号` 是平台真实单号，退款按 `__refund_role` 标记，方向保留账单事实 `income`，报表按负支出冲减。招行 PDF 只有日期（无时间、无订单号），按行内容取 `row` 指纹。
+
+### 4.2.1 页尾合并统计校验
+
+招行 PDF 页尾印有「合并收入(+) / 合并支出(-)」汇总。`cmb.ts` 在含标签的那一页内，按同列 x（容差 12pt）、标签下方 80pt 内取两位小数金额，与解析行按方向求和对比（容差 0.01）：校验结果写 `ParseOutcome.totalsCheck`，导入页展示「合并统计校验通过 / 异常」。异常只告警，不静默丢数据。该字段跨页隔离，避免把余额列或上一页金额误当声明值。
 
 ### 4.3 归一化规则
 
@@ -300,10 +305,10 @@ flowchart LR
 
 | 类别 | 命令 / 文件 | 作用 |
 |---|---|---|
-| 单元测试 | `npm test` | 方向、大类闸门、抖音提取/退款配对、账户作用域、分类、内部转账、报表、审计、清偿、存疑、混合支付、种子回退 |
+| 单元测试 | `npm test` | 方向、大类闸门、抖音提取/退款配对、招行提取+合并统计校验、账户作用域、分类、内部转账、报表、审计、清偿、存疑、混合支付、种子回退 |
 | 大类闸门 | `npm run check:major-class` | 闸门、兜底、退款侧、白名单 |
 | 浏览器回归 | `npm run check:ledger-views` / `check:cross-dedupe` / `check:review-browser` 等 | 真实 Chrome headless 验证 UI 与数据库 |
-| PDF 解析 | `npm run check:abc-pdf` / `check:icbc-pdf` / `check:douyin-pdf` | PDF 解析、坐标切列、水印过滤、余额链、退款识别 |
+| PDF 解析 | `npm run check:abc-pdf` / `check:icbc-pdf` / `check:douyin-pdf` / `check:cmb-pdf` | PDF 解析、坐标切列、水印过滤、余额链、页尾合并统计校验、退款识别 |
 | 真实账单 | `npm run check:real-major-class` / `check:real-funding-dedupe` / `check:real-douyin-reconcile` | 本机真实账单端到端回归 |
 
 ## 11. 源码索引
@@ -315,7 +320,7 @@ flowchart LR
 | 提取 | 解析类型 | `web/src/core/parsers/types.ts` |
 | 提取 | 表格通用解析 | `web/src/core/parsers/shared/table.ts` |
 | 提取 | 方向 / 金额 / 时间 / 退款规则 | `web/src/core/parsers/shared/rules.ts` |
-| 提取 | 适配器 | `web/src/core/parsers/adapters/{alipay,wechat,jd,douyin,abc,icbc}.ts` |
+| 提取 | 适配器 | `web/src/core/parsers/adapters/{alipay,wechat,jd,douyin,abc,icbc,cmb}.ts` |
 | 提取 | 指纹 v3 | `web/src/core/parsers/shared/fingerprint.ts` |
 | 提取 | 卡尾号 / 混合拆分 | `web/src/core/funding.ts` |
 | 对账 | 混合支付候选 | `web/src/core/fundingCandidate.ts` |
